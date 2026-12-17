@@ -203,7 +203,9 @@ namespace VectorTune
             return new GainProfile(result);
         }
 
-        private static double FitSector(IList<double> input, out string reason)
+        // Same rules as before, but also hands back the trimmed samples and median
+        // so the confirmation step can reuse them. Returns true when the sector is a candidate.
+        private static bool Analyze(IList<double> input, out string reason, out List<double> inliers, out double median)
         {
             List<double> usable = new List<double>();
             if (input != null)
@@ -212,7 +214,8 @@ namespace VectorTune
                     if (Finite(error) && Math.Abs(error) <= MaximumError) usable.Add(error);
             }
             usable.Sort();
-            List<double> inliers = usable;
+            inliers = usable;
+            median = 0;
             if (usable.Count >= MinimumSamples)
             {
                 double center = Median(usable);
@@ -225,23 +228,111 @@ namespace VectorTune
             if (inliers.Count < MinimumSamples)
             {
                 reason = String.Format(CultureInfo.InvariantCulture, "유효 표본 {0}/{1}개", inliers.Count, MinimumSamples);
-                return 1;
+                return false;
             }
-            double median = Median(inliers);
+            median = Median(inliers);
             if (Math.Abs(median) < MinimumBias)
             {
                 reason = "중앙 오차가 3% 미만";
-                return 1;
+                return false;
             }
             // Check sign agreement before AND after trimming, so trimming dissent cannot create consensus.
             if (!SignAgrees(usable, median) || !SignAgrees(inliers, median))
             {
                 reason = "같은 쪽 오차가 75% 미만";
-                return 1;
+                return false;
             }
-            double estimate = 1 + 0.5 * (1 / (1 + median) - 1);
             reason = String.Format(CultureInfo.InvariantCulture, "유효 {0}개 · 중앙 오차 {1:+0.0%;-0.0%;0.0%}", inliers.Count, median);
+            return true;
+        }
+
+        private static double Estimate(double median)
+        {
+            double estimate = 1 + 0.5 * (1 / (1 + median) - 1);
             return Math.Max(GainProfile.Minimum, Math.Min(GainProfile.Maximum, estimate));
+        }
+
+        private static double FitSector(IList<double> input, out string reason)
+        {
+            List<double> inliers;
+            double median;
+            return Analyze(input, out reason, out inliers, out median) ? Estimate(median) : 1;
+        }
+
+        // Standard error of a median from robust spread: 1.253 * (1.4826 * MAD) / sqrt(n).
+        private static double MedianStandardError(List<double> values, double median)
+        {
+            List<double> deviations = new List<double>(values.Count);
+            foreach (double v in values) deviations.Add(Math.Abs(v - median));
+            deviations.Sort();
+            return 1.253 * 1.4826 * Median(deviations) / Math.Sqrt(values.Count);
+        }
+
+        public const double MinimumConfirmedBias = 0.01;
+
+        // Two-round fit. A sector leaves the default only if the first round AND an independent
+        // second round both qualify under Fit's rules with the same sign. The correction then uses
+        // both rounds pooled and is shrunk by one robust standard error (and never above the weaker
+        // round's own median), so noisy sectors move less. Result stays within 0.95..1.05.
+        public static GainProfile FitConfirmed(IList<double>[] first, IList<double>[] repeat, out string[] reasons)
+        {
+            return FitConfirmed(first, repeat, true, out reasons);
+        }
+
+        internal static GainProfile FitConfirmed(IList<double>[] first, IList<double>[] repeat, bool shrink, out string[] reasons)
+        {
+            if (first == null || first.Length != GainProfile.DirectionCount)
+                throw new ArgumentException("Expected eight sector sample lists.", "first");
+            if (repeat == null || repeat.Length != GainProfile.DirectionCount)
+                throw new ArgumentException("Expected eight sector sample lists.", "repeat");
+            reasons = new string[GainProfile.DirectionCount];
+            double[] result = new double[GainProfile.DirectionCount];
+            for (int i = 0; i < result.Length; i++)
+            {
+                result[i] = 1;
+                string r1, r2;
+                List<double> in1, in2;
+                double m1, m2;
+                bool c1 = Analyze(first[i], out r1, out in1, out m1);
+                bool c2 = Analyze(repeat[i], out r2, out in2, out m2);
+                if (!c1)
+                {
+                    reasons[i] = "기본값 유지 · " + r1;
+                    continue;
+                }
+                if (!c2)
+                {
+                    reasons[i] = "재측정 때 미확인 · " + r2;
+                    continue;
+                }
+                if (Math.Sign(m1) != Math.Sign(m2))
+                {
+                    reasons[i] = "두 번 빗나간 쪽이 달라 기본값 유지";
+                    continue;
+                }
+                List<double> pooled = new List<double>(in1);
+                pooled.AddRange(in2);
+                pooled.Sort();
+                double median = Median(pooled);
+                double magnitude = Math.Min(Math.Abs(median), Math.Min(Math.Abs(m1), Math.Abs(m2)));
+                double error = Math.Sign(median) * magnitude;
+                if (shrink)
+                {
+                    double se = MedianStandardError(pooled, median);
+                    magnitude = Math.Max(0, magnitude - se);
+                    if (magnitude < MinimumConfirmedBias)
+                    {
+                        reasons[i] = String.Format(CultureInfo.InvariantCulture,
+                            "두 번 같은 쪽이지만 측정 흩어짐(±{0:0.0%})에 비해 작아 기본값 유지", se);
+                        continue;
+                    }
+                    error = Math.Sign(median) * magnitude;
+                }
+                result[i] = Estimate(error);
+                reasons[i] = String.Format(CultureInfo.InvariantCulture, "두 번 확인 · 유효 {0}개 · 반영 오차 {1:+0.0%;-0.0%;0.0%}",
+                    pooled.Count, error);
+            }
+            return new GainProfile(result);
         }
 
         private static bool SignAgrees(List<double> values, double median)

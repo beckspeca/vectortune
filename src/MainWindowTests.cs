@@ -1,0 +1,164 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
+
+namespace VectorTune
+{
+    // Regression checks for the device-confirmation gate and the arena geometry helpers.
+    public static class MainWindowTests
+    {
+        static void Check(bool value, string name)
+        {
+            if (!value) throw new InvalidOperationException("MainWindow test failed: " + name);
+        }
+
+        public static void Run()
+        {
+            IntPtr a = new IntPtr(11), b = new IntPtr(22), c = new IntPtr(33);
+
+            // Fixed device: move then click from the same handle confirms.
+            DeviceGate g = new DeviceGate(a, null);
+            Check(g.Feed(a, 0, 0, true) == GateResult.Ignored && !g.Confirmed, "click without movement is not a confirmation");
+            Check(g.Feed(b, 3, 0, false) == GateResult.Rejected, "other device movement rejected");
+            Check(g.Feed(b, 0, 0, true) == GateResult.Rejected, "other device click rejected");
+            Check(g.Feed(b, 0, 0, false) == GateResult.Ignored, "idle packet from other device ignored");
+            Check(g.Feed(a, 2, 1, false) == GateResult.Moved, "selected device movement");
+            Check(g.Feed(b, 0, 0, true) == GateResult.Rejected && !g.Confirmed, "other device cannot confirm after movement");
+            Check(g.Feed(a, 0, 0, true) == GateResult.Confirmed && g.Confirmed, "same device click confirms");
+            Check(g.Feed(a, 0, 0, true) == GateResult.Ignored, "confirming click is consumed; later packets ignored");
+            Check(g.Selected == a, "selected handle stays the same");
+
+            // Movement and click in one packet confirm.
+            g = new DeviceGate(a, null);
+            Check(g.Feed(a, 1, 0, true) == GateResult.Confirmed, "move+click packet");
+
+            // Auto selection: only the first moving candidate locks, others are rejected.
+            HashSet<IntPtr> pulsar = new HashSet<IntPtr>(); pulsar.Add(a); pulsar.Add(b);
+            g = new DeviceGate(IntPtr.Zero, pulsar);
+            Check(g.Feed(c, 4, 4, false) == GateResult.Rejected, "non-candidate rejected in auto");
+            Check(g.Feed(a, 0, 0, false) == GateResult.Ignored, "candidate without movement does not lock");
+            Check(g.Feed(a, 0, 0, true) == GateResult.Ignored && g.Selected == IntPtr.Zero, "candidate click before movement does not lock");
+            Check(g.Feed(a, 5, 0, false) == GateResult.Locked && g.Selected == a, "first moving candidate locks");
+            Check(g.Feed(b, 5, 0, false) == GateResult.Rejected, "second candidate rejected after lock");
+            Check(g.Feed(b, 0, 0, true) == GateResult.Rejected && !g.Confirmed, "second candidate click rejected");
+            Check(g.Feed(a, 0, 0, true) == GateResult.Confirmed, "locked candidate click confirms");
+            Check(g.Feed(IntPtr.Zero, 1, 1, true) == GateResult.Ignored, "zero handle ignored");
+
+            // Geometry: two distances at the true ratio, hit radius exactly 8% of own distance.
+            List<Trial> trials = new List<Trial>();
+            double reach = 1200;
+            for (int d = 0; d < 8; d++)
+                foreach (double f in new double[] { 0.65, 1.15 })
+                {
+                    double angle = d * Math.PI / 4;
+                    trials.Add(new Trial { Direction = d, TargetX = Math.Cos(angle) * reach * f, TargetY = Math.Sin(angle) * reach * f });
+                }
+            List<double> distances = ArenaMath.DistinctDistances(trials);
+            Check(distances.Count == 2, "two distinct distances");
+            Check(Math.Abs(distances[0] - 780) < 1e-6 && Math.Abs(distances[1] - 1380) < 1e-6, "0.65x and 1.15x distances");
+            Check(Math.Abs(ArenaMath.MaxDistance(trials) - 1380) < 1e-6, "max distance");
+            double scale = 300 / ArenaMath.MaxDistance(trials);
+            Check(Math.Abs(ArenaMath.HitRadius(distances[0]) * scale - 0.08 * 780 * scale) < 1e-9, "near hit radius is 8%");
+            Check(Math.Abs(ArenaMath.HitRadius(distances[1]) * scale - 24) < 1e-9, "far hit radius is 8% of 300px = 24px");
+            Check(ArenaMath.HitRadius(distances[0]) < ArenaMath.HitRadius(distances[1]), "radius differs by distance");
+        }
+    }
+
+    // Compiled only into SessionTests.exe. Use the real buttons, session and profile pipeline in a
+    // hidden form. Synthetic packets and a fake filter child never change the system pointer.
+    public sealed partial class MainWindow
+    {
+        static void PressTestButton(Button button)
+        {
+            if (!button.Enabled) throw new InvalidOperationException("Disabled button: " + button.Text);
+            typeof(Button).GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(button, new object[] { EventArgs.Empty });
+        }
+
+        void ArmTestTrial()
+        {
+            var key = Message.Create(IntPtr.Zero, 0x100, (IntPtr)Keys.Space, IntPtr.Zero);
+            if (!ProcessCmdKey(ref key, Keys.Space) || !armed) throw new InvalidOperationException("Space did not arm the target");
+        }
+
+        void CompleteTestTrial(IntPtr handle)
+        {
+            ArmTestTrial();
+            Trial t = run.Trials[run.Index];
+            double scale = t.Direction == 0 ? 1.12 : 1;
+            HandleMeasurePacket(new MousePacket { Device = handle, LeftDown = true,
+                Dx = (int)Math.Round(t.TargetX * scale), Dy = (int)Math.Round(t.TargetY * scale) });
+        }
+
+        sealed class TestFilterChild : IFilterChild
+        {
+            public event Action<string> Output;
+            public event Action<string> Error;
+            public event Action<int> Exited;
+            public void Begin() { if (Error != null) Error(""); }
+            public void Ready() { Output("READY\t14"); }
+            public void RequestStop() { }
+            public void End() { Exited(0); }
+            public void Kill() { End(); }
+            public bool WaitForExit(int milliseconds) { return true; }
+            public void Dispose() { }
+        }
+
+        internal void CheckIntegratedFlow()
+        {
+            IntPtr handle = new IntPtr(99);
+            var device = new MouseSource { Handle = handle, DevicePath = "test-device", Label = "test" };
+            sources.Add(device);
+            devices.Items.Add(device);
+            devices.SelectedItem = device;
+            registered = true;
+            SyncButtons();
+            var confirmation = new MousePacket { Device = handle, Dx = 1, LeftDown = true };
+            PressTestButton(start);
+            HandleConfirmPacket(confirmation);
+            if (!run.Trials.Any() || run.Index != 0) throw new InvalidOperationException("Confirmation became a trial");
+            CompleteTestTrial(handle);
+            ArmTestTrial();
+            HandleMeasurePacket(new MousePacket { Device = handle, Dx = 81 });
+            OnWindowDeactivated();
+            if (!paused || run.Index != 1 || captured) throw new InvalidOperationException("Lost completed trial on pause");
+            PressTestButton(resumeButton);
+            if (paused || armed || run.Index != 1 || run.X != 0) throw new InvalidOperationException("Incomplete target was not reset");
+            while (run != null) CompleteTestTrial(handle);
+            if (!hasProfile || candidate.Gains[0] != 0.95 || candidate.Gains.Count(g => g != 1) != 1)
+                throw new InvalidOperationException("Confirmed directional fit not used by form");
+            foreach (var button in new[] { compareSame, compare })
+            {
+                PressTestButton(button);
+                HandleConfirmPacket(confirmation);
+                while (run != null) CompleteTestTrial(handle);
+                if (!summary.Contains("가까운 표적") || !summary.Contains("먼 표적"))
+                    throw new InvalidOperationException("Distance summaries missing from results");
+            }
+            if (!summary.Contains("직전 같은 감도 대조")) throw new InvalidOperationException("Same-device control missing");
+            PressTestButton(start);
+            if (apply.Enabled) throw new InvalidOperationException("Filter available during confirmation");
+            HandleConfirmPacket(confirmation);
+            CompleteTestTrial(handle);
+            OnDeviceChange(2, handle);
+            if (!paused || !deviceLost || run.Index != 1) throw new InvalidOperationException("Disconnect lost progress");
+            PressTestButton(cancelButton);
+            var child = new TestFilterChild();
+            winFilter = new FilterSupervisor(delegate { return child; }, null, null);
+            winFilter.Changed += OnWindowsFilterChanged;
+            winFilter.Start("test");
+            if (compareSame.Enabled || start.Enabled || compare.Enabled || !apply.Enabled)
+                throw new InvalidOperationException("Measurements enabled while preparing filter");
+            child.Ready();
+            if (!apply.Text.Contains("켜짐")) throw new InvalidOperationException("Ready state missing");
+            PressTestButton(apply);
+            if (winFilter.State != FilterState.Stopping) throw new InvalidOperationException("Release button not wired");
+            child.End();
+            if (WindowsFilterBusy || !compareSame.Enabled || !apply.Text.Contains("꺼짐"))
+                throw new InvalidOperationException("Controls did not recover");
+            CloseWindowsFilter();
+        }
+    }
+}

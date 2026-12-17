@@ -10,7 +10,7 @@ namespace VectorTune
 {
     // The public InterceptionMouseStroke ABI. Sequential layout aligns X at byte 8.
     [StructLayout(LayoutKind.Sequential)]
-    internal struct MousePacket
+    internal struct StrokePacket
     {
         internal ushort State;
         internal ushort Flags;
@@ -28,7 +28,7 @@ namespace VectorTune
 
         internal RelativeGain(Func<double, double, double> gain) { this.gain = gain; }
 
-        internal MousePacket Apply(MousePacket packet)
+        internal StrokePacket Apply(StrokePacket packet)
         {
             if ((packet.Flags & 1) != 0)
             {
@@ -63,7 +63,7 @@ namespace VectorTune
         void SetMovementFilter(int device, bool enabled);
         ushort GetFilter(int device);
         int Wait(uint milliseconds);
-        MousePacket[] Packets { get; }
+        StrokePacket[] Packets { get; }
         int Receive(int device);
         int Send(int device, int offset, int count);
     }
@@ -153,8 +153,8 @@ namespace VectorTune
             PulsarTarget target = PulsarTarget.Select(port, idBuffer);
             int device = target.Device;
             RelativeGain transform = new RelativeGain(gain);
-            MousePacket[] packets = port.Packets;
-            MousePacket[] transformed = new MousePacket[packets.Length];
+            StrokePacket[] packets = port.Packets;
+            StrokePacket[] transformed = new StrokePacket[packets.Length];
             Stopwatch check = Stopwatch.StartNew();
             Stopwatch waiting = new Stopwatch();
             try
@@ -245,8 +245,8 @@ namespace VectorTune
         private readonly WaitFn wait;
         private readonly PacketFn receive;
         private readonly PacketFn send;
-        private readonly MousePacket[] packets = new MousePacket[MouseFilter.BatchSize];
-        private readonly int packetBytes = Marshal.SizeOf(typeof(MousePacket));
+        private readonly StrokePacket[] packets = new StrokePacket[MouseFilter.BatchSize];
+        private readonly int packetBytes = Marshal.SizeOf(typeof(StrokePacket));
         private GCHandle packetPin;
         private IntPtr packetAddress;
 
@@ -292,7 +292,7 @@ namespace VectorTune
             setFilter(context, delegate(int id) { return id == device ? 1 : 0; }, enabled ? MouseFilter.Movement : (ushort)0);
         }
         public int Wait(uint milliseconds) { return wait(context, milliseconds); }
-        public MousePacket[] Packets { get { return packets; } }
+        public StrokePacket[] Packets { get { return packets; } }
         public int Receive(int device) { return receive(context, device, packetAddress, (uint)packets.Length); }
         public int Send(int device, int offset, int count)
         {
@@ -317,16 +317,42 @@ namespace VectorTune
             stopping = true;
         }
 
+        // The UI closes our stdin (or sends STOP) to ask for a graceful stop. EOF also covers a crashed parent.
+        internal static void WatchStdin(TextReader input, Action stop)
+        {
+            Thread watcher = new Thread(delegate()
+            {
+                try
+                {
+                    while (true)
+                    {
+                        string line = input.ReadLine();
+                        if (line == null || line == "STOP") break;
+                    }
+                }
+                catch (Exception) { }
+                stop();
+            });
+            watcher.IsBackground = true;
+            watcher.Start();
+        }
+
         public static int Main(string[] args)
         {
             bool fromUi = args.Length == 2 && String.Equals(args[1], "--from-ui", StringComparison.Ordinal);
-            if (args.Length != 1 && !fromUi)
+            bool managed = args.Length == 2 && String.Equals(args[1], "--managed", StringComparison.Ordinal);
+            if (args.Length != 1 && !fromUi && !managed)
             {
-                Console.Error.WriteLine("사용법: VectorTune.Filter.exe <프로필 경로> [--from-ui]");
+                Console.Error.WriteLine("사용법: VectorTune.Filter.exe <프로필 경로> [--from-ui | --managed]");
                 return 2;
             }
             try
             {
+                if (managed)
+                {
+                    try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
+                    try { Console.Error.Flush(); } catch (Exception) { }
+                }
                 GainProfile profile = GainProfile.Load(args[0]);
                 using (Mutex owner = new Mutex(false, @"Local\VectorTune.InputOwner.v1"))
                 {
@@ -341,11 +367,17 @@ namespace VectorTune
                         Console.CancelKeyPress += Cancel;
                         try
                         {
+                            if (managed) WatchStdin(Console.In, delegate { stopping = true; });
                             using (InterceptionPort port = new InterceptionPort())
                                 MouseFilter.Run(port, profile.Gain, delegate { return stopping; },
                                     delegate(int device)
                                     {
-                                        Console.WriteLine("Pulsar 마우스 {0}번의 보정을 시작했습니다. Ctrl+C로 종료하세요.", device);
+                                        if (managed)
+                                        {
+                                            Console.WriteLine("READY\t" + device);
+                                            Console.Out.Flush();
+                                        }
+                                        else Console.WriteLine("Pulsar 마우스 {0}번의 보정을 시작했습니다. Ctrl+C로 종료하세요.", device);
                                     });
                         }
                         finally { Console.CancelKeyPress -= Cancel; }
@@ -365,5 +397,298 @@ namespace VectorTune
                 return 1;
             }
         }
+    }
+
+    // ---- Supervision of a filter child process (used by the main window) ----
+
+    internal enum FilterState { Idle, Starting, On, Stopping }
+
+    internal interface IFilterChild : IDisposable
+    {
+        event Action<string> Output;
+        event Action<string> Error;
+        event Action<int> Exited;
+        void Begin();
+        void RequestStop();
+        void Kill();
+        bool WaitForExit(int milliseconds);
+    }
+
+    // Runs a child so that it cannot outlive this process: the job handle kills it when we die,
+    // and closing its stdin lets a healthy child stop gracefully first.
+    internal sealed class ProcessChild : IFilterChild
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicLimits
+        {
+            internal long PerProcessUserTimeLimit; internal long PerJobUserTimeLimit; internal uint LimitFlags;
+            internal UIntPtr MinimumWorkingSetSize; internal UIntPtr MaximumWorkingSetSize; internal uint ActiveProcessLimit;
+            internal UIntPtr Affinity; internal uint PriorityClass; internal uint SchedulingClass;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            internal ulong Read, Write, Other, ReadBytes, WriteBytes, OtherBytes;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ExtendedLimits
+        {
+            internal BasicLimits Basic; internal IoCounters Io; internal UIntPtr ProcessMemory; internal UIntPtr JobMemory;
+            internal UIntPtr PeakProcessMemory; internal UIntPtr PeakJobMemory;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, int size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private readonly Process process;
+        private IntPtr job;
+        private int exitReported;
+        private bool disposed;
+        public event Action<string> Output;
+        public event Action<string> Error;
+        public event Action<int> Exited;
+
+        internal ProcessChild(string exe, string arguments, string workingDirectory)
+        {
+            ProcessStartInfo info = new ProcessStartInfo(exe, arguments);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.WorkingDirectory = workingDirectory;
+            info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = true;
+            info.StandardOutputEncoding = info.StandardErrorEncoding = new UTF8Encoding(false);
+            process = new Process();
+            process.StartInfo = info;
+            process.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+            { if (e.Data != null) Raise(Output, e.Data); };
+            process.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            { if (e.Data != null) Raise(Error, e.Data); };
+            process.Exited += delegate
+            {
+                try { process.WaitForExit(); } catch (Exception) { } // flush the async readers first
+                int code = -1;
+                try { code = process.ExitCode; } catch (Exception) { }
+                if (Interlocked.Exchange(ref exitReported, 1) == 0 && Exited != null && !disposed) Exited(code);
+            };
+        }
+
+        // Starts only after the owner subscribed, so no output or exit is missed.
+        public void Begin()
+        {
+            process.Start();
+            AttachToJob();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            process.EnableRaisingEvents = true;
+        }
+
+        internal int ProcessId { get { return process.Id; } }
+
+        private static void Raise(Action<string> handler, string text)
+        {
+            if (handler != null) handler(text);
+        }
+
+        // Best effort: the stdin EOF path still stops a healthy child if a job cannot be created.
+        private void AttachToJob()
+        {
+            try
+            {
+                job = CreateJobObjectW(IntPtr.Zero, null);
+                if (job == IntPtr.Zero) return;
+                ExtendedLimits limits = new ExtendedLimits();
+                limits.Basic.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(ExtendedLimits))) ||
+                    !AssignProcessToJobObject(job, process.Handle))
+                { CloseHandle(job); job = IntPtr.Zero; }
+            }
+            catch (Exception) { if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; } }
+        }
+
+        public void RequestStop()
+        {
+            try
+            {
+                process.StandardInput.WriteLine("STOP");
+                process.StandardInput.Close();
+            }
+            catch (Exception) { }
+        }
+
+        public void Kill()
+        {
+            try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
+        }
+
+        public bool WaitForExit(int milliseconds)
+        {
+            try { return process.WaitForExit(milliseconds); } catch (Exception) { return true; }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            // Closing the job handle terminates a child that is still running.
+            if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
+            try { process.Dispose(); } catch (Exception) { }
+        }
+    }
+
+    // Not thread-safe by design: callers pass a `post` that marshals child callbacks onto their own thread.
+    internal sealed class FilterSupervisor : IDisposable
+    {
+        internal const int StartTimeoutMilliseconds = 10000;
+        internal const int StopTimeoutMilliseconds = 3000;
+        private readonly Func<string, IFilterChild> launch;
+        private readonly Action<Action> post;
+        private readonly Func<long> clock;
+        private IFilterChild child;
+        private FilterState state;
+        private long deadline;
+        private string lastError;
+        private bool quiet;
+        internal event Action<FilterState, string> Changed;
+
+        internal FilterSupervisor(Func<string, IFilterChild> launch, Action<Action> post, Func<long> clock)
+        {
+            this.launch = launch;
+            this.post = post ?? delegate(Action a) { a(); };
+            Stopwatch elapsed = Stopwatch.StartNew();
+            this.clock = clock ?? delegate { return elapsed.ElapsedMilliseconds; };
+        }
+
+        internal FilterState State { get { return state; } }
+        internal bool Busy { get { return state != FilterState.Idle; } }
+        internal int Device { get; private set; }
+
+        private void Raise(string message)
+        {
+            if (!quiet && Changed != null) Changed(state, message);
+        }
+
+        internal bool Start(string profilePath)
+        {
+            if (state != FilterState.Idle) throw new InvalidOperationException("이미 보정을 켜는 중이거나 켜져 있어요.");
+            lastError = null;
+            Device = 0;
+            IFilterChild created;
+            try { created = launch(profilePath); }
+            catch (Exception e)
+            {
+                Raise("보정 프로그램을 시작하지 못했어요 · " + e.Message);
+                return false;
+            }
+            child = created;
+            state = FilterState.Starting;
+            deadline = clock() + StartTimeoutMilliseconds;
+            created.Output += delegate(string line) { post(delegate { HandleOutput(created, line); }); };
+            created.Error += delegate(string line) { post(delegate { HandleError(created, line); }); };
+            created.Exited += delegate(int code) { post(delegate { HandleExit(created, code); }); };
+            try { created.Begin(); }
+            catch (Exception e)
+            {
+                child = null;
+                state = FilterState.Idle;
+                try { created.Dispose(); } catch (Exception) { }
+                Raise("보정 프로그램을 시작하지 못했어요 · " + e.Message);
+                return false;
+            }
+            Raise("마우스와 필터를 준비하는 중이에요…");
+            return true;
+        }
+
+        private void HandleOutput(IFilterChild source, string line)
+        {
+            if (source != child || state != FilterState.Starting || String.IsNullOrEmpty(line)) return;
+            int device;
+            string[] parts = line.Split('\t');
+            if (parts.Length != 2 || parts[0] != "READY" || !Int32.TryParse(parts[1], out device) ||
+                device < PulsarTarget.FirstMouse || device > PulsarTarget.LastMouse) return;
+            Device = device;
+            state = FilterState.On;
+            Raise("Pulsar 마우스" + (Device > 0 ? " " + Device + "번" : "") + "에 방향별 보정을 적용 중이에요. 같은 버튼으로 해제할 수 있어요.");
+        }
+
+        private void HandleError(IFilterChild source, string line)
+        {
+            if (source != child || String.IsNullOrWhiteSpace(line)) return;
+            lastError = line.Trim();
+        }
+
+        private void HandleExit(IFilterChild source, int code)
+        {
+            if (source != child) return;
+            FilterState previous = state;
+            child = null;
+            state = FilterState.Idle;
+            try { source.Dispose(); } catch (Exception) { }
+            string detail = String.IsNullOrEmpty(lastError) ? "종료 코드 " + code : lastError;
+            if (previous == FilterState.Stopping) Raise("보정을 해제했어요. 마우스는 기본 동작으로 돌아왔어요.");
+            else if (previous == FilterState.Starting) Raise("보정을 켜지 못했어요 · " + detail);
+            else Raise("보정이 예기치 않게 중지됐어요. 마우스는 기본 동작으로 돌아왔어요 · " + detail);
+        }
+
+        internal void Stop()
+        {
+            if (child == null || (state != FilterState.Starting && state != FilterState.On)) return;
+            state = FilterState.Stopping;
+            deadline = clock() + StopTimeoutMilliseconds;
+            child.RequestStop();
+            Raise("보정을 해제하는 중이에요…");
+        }
+
+        // Call periodically while Busy to enforce start and stop deadlines.
+        internal void Tick()
+        {
+            IFilterChild current = child;
+            if (current == null || (state != FilterState.Starting && state != FilterState.Stopping)) return;
+            if (clock() - deadline < 0) return;
+            if (state == FilterState.Starting && lastError == null) lastError = "준비 시간이 초과됐어요.";
+            bool wasStarting = state == FilterState.Starting;
+            current.Kill();
+            if (child != current) return;
+            if (current.WaitForExit(100))
+            {
+                HandleExit(current, -1);
+                return;
+            }
+            state = FilterState.Stopping;
+            deadline = clock() + StopTimeoutMilliseconds;
+            if (wasStarting || lastError != "종료 확인 중")
+                Raise("보정 프로그램이 종료되기를 기다리는 중이에요.");
+            lastError = "종료 확인 중";
+        }
+
+        // Synchronous release for window closing: graceful first, then forced.
+        internal void Shutdown()
+        {
+            IFilterChild current = child;
+            if (current == null) return;
+            quiet = true;
+            try
+            {
+                current.RequestStop();
+                if (!current.WaitForExit(2000))
+                {
+                    current.Kill();
+                    current.WaitForExit(1000);
+                }
+            }
+            finally
+            {
+                bool disposedByExit = child != current;
+                child = null;
+                state = FilterState.Idle;
+                if (!disposedByExit) { try { current.Dispose(); } catch (Exception) { } }
+                quiet = false;
+            }
+        }
+
+        public void Dispose() { Shutdown(); }
     }
 }

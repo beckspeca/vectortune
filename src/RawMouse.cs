@@ -10,6 +10,7 @@ namespace VectorTune
     {
         public IntPtr Handle;
         public string Label;
+        internal string DevicePath;
         public bool IsPulsar;
 
         public override string ToString() { return Label; }
@@ -182,7 +183,7 @@ namespace VectorTune
             else
                 label = match.Success ? "수동 선택 · 마우스 " + vid + ":" + pid
                                       : "수동 선택 · 마우스";
-            return new MouseSource { Handle = handle, Label = label, IsPulsar = pulsar };
+            return new MouseSource { Handle = handle, Label = label, DevicePath = path, IsPulsar = pulsar };
         }
 
         public static bool Register(IntPtr hwnd)
