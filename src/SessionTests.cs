@@ -73,10 +73,44 @@ namespace VectorTune
             Check(clear.Interpret(clear.Statistics(), 0).StartsWith("비교 진행 중"), "incomplete comparison");
         }
 
+        static GainProfile PracticeRound(GainProfile starting, Func<Trial,double> residual)
+        {
+            var run = Session.PersonalPractice(1600, starting, new Random(90));
+            double[] old = starting.Gains;
+            while (!run.Complete)
+            {
+                Trial t = run.Trials[run.Index];
+                double scale = (1 + residual(t)) / old[t.Direction];
+                run.Move((int)Math.Round(t.TargetX * scale), (int)Math.Round(t.TargetY * scale));
+                run.Click(260);
+            }
+            foreach (var group in run.Results.GroupBy(r => new { r.Trial.Direction, r.Trial.Repeat }))
+                Check(group.Count(r => r.Trial.DistanceFactor == Session.NearFactor) == 4 &&
+                    group.Count(r => r.Trial.DistanceFactor == Session.FarFactor) == 4, "balanced practice distances");
+            string[] notes;
+            return run.FitProfile(1600, out notes);
+        }
+
+        static void CheckPractice()
+        {
+            var profile = new GainProfile(new[] { 0.97, 1.03, 1, 1, 1, 1, 1, 1 }, 1600);
+            Check(PracticeRound(profile, t => 0).Gains.SequenceEqual(profile.Gains), "centered clicks retain current profile");
+            Check(PracticeRound(profile, t => t.Direction == 0 ? (t.Repeat ? -0.12 : 0.12) : 0).Gains.SequenceEqual(profile.Gains),
+                "opposite bias in confirmation retains current gains");
+            Check(PracticeRound(profile, t => t.Direction == 0 && t.DistanceFactor == Session.NearFactor ? 0.15 : 0)
+                .Gains.SequenceEqual(profile.Gains), "single-distance bias cannot move gain");
+            for (int i = 0; i < 9; i++)
+                profile = PracticeRound(profile, t => t.Direction == 0 ? -0.15 : t.Direction == 1 ? 0.15 : 0);
+            Check(profile.Gains[0] == 1.05 && profile.Gains[1] == 0.95 && profile.Gains.Skip(2).All(g => g == 1),
+                "repeated practice respects both absolute limits");
+            Console.WriteLine("PASS: personal practice balanced distances / stable gain / reversal / bounds");
+        }
+
         [STAThread]
         static void Main()
         {
             ModelTests.Run();
+            CheckPractice();
             FlickTests.Run();
             MainWindowTests.Run();
             var learn = new Session(false, 1600, GainProfile.Identity(), new Random(9));

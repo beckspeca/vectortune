@@ -42,7 +42,19 @@ namespace VectorTune
         internal GainProfile FitProfile(int dpi, out string[] reasons)
         {
             if (Comparing || Warmup || !Complete) throw new InvalidOperationException("Complete calibration first.");
+            double[] baseline = Personal ? profile.Gains : GainProfile.Identity().Gains;
             double[] gains = Measurement.FitConfirmed(Samples, RepeatSamples, out reasons).Gains;
+            if (Personal)
+            {
+                for (int i = 0; i < gains.Length; i++)
+                {
+                    // The fit estimates a residual multiplier under the profile actually practiced.
+                    double step = Math.Max(-0.01, Math.Min(0.01, baseline[i] * (gains[i] - 1)));
+                    gains[i] = Math.Max(GainProfile.Minimum, Math.Min(GainProfile.Maximum, baseline[i] + step));
+                    reasons[i] = reasons[i].Replace("기본값", "현재 배율");
+                    if (step != 0 && gains[i] == baseline[i]) reasons[i] = "현재 배율 유지 · 보정 한도에 도달했어요.";
+                }
+            }
             // Removing one direction changes interpolated gains for its neighbors.
             // Recheck surviving directions against the same candidate on every pass.
             while (true)
@@ -50,18 +62,20 @@ namespace VectorTune
                 List<int> remove = new List<int>();
                 for (int d = 0; d < gains.Length; d++)
                 {
-                    if (gains[d] == 1) continue;
+                    if (gains[d] == baseline[d]) continue;
                     double[] withoutDirection = (double[])gains.Clone();
-                    withoutDirection[d] = 1;
+                    withoutDirection[d] = baseline[d];
                     var rounds = Results.Where(r => r.Trial.Direction == d).GroupBy(r => r.Trial.Repeat);
-                    if (rounds.Any(round => !ImprovesEndpoints(round, gains, withoutDirection)))
+                    if (rounds.Any(round => !ImprovesEndpoints(round, gains, withoutDirection) ||
+                        (Personal && round.GroupBy(r => r.Trial.DistanceFactor).Any(distance =>
+                            !ImprovesEndpoints(distance, gains, withoutDirection)))))
                         remove.Add(d);
                 }
                 if (remove.Count == 0) return new GainProfile(gains, dpi);
                 foreach (int d in remove)
                 {
-                    gains[d] = 1;
-                    reasons[d] = "기본값 유지 · 기록한 움직임에서 이 방향 배율의 중심 오차 감소를 두 번 확인하지 못했어요.";
+                    gains[d] = baseline[d];
+                    reasons[d] = (Personal ? "현재 배율" : "기본값") + " 유지 · 기록한 움직임에서 이 방향 배율의 중심 오차 감소를 두 번 확인하지 못했어요.";
                 }
             }
         }
@@ -91,7 +105,7 @@ namespace VectorTune
 
         internal FlickReport(Session session, string device, int dpi)
         {
-            if (!session.Complete || session.SameGain || session.Warmup)
+            if (!session.Complete || session.SameGain || session.Warmup || session.Personal)
                 throw new InvalidOperationException("Use a completed calibration or blind comparison.");
             this.dpi = dpi;
             clicks = session.Results.Where(r => !r.Trial.Repeat).ToArray();

@@ -104,6 +104,7 @@ namespace VectorTune
         readonly Arena arena = new Arena();
         readonly Label status = new Label();
         readonly Button practice, start, compare, compareSame, save, load, refresh, apply;
+        readonly Button personalStart, personalOpen;
         readonly Button resumeButton = new Button();
         readonly Button cancelButton = new Button();
         readonly Label pauseHelp = new Label();
@@ -177,6 +178,9 @@ namespace VectorTune
             dpi.Value = 800;
             dpi.Width = 198;
             sidebar.Controls.Add(dpi);
+            Heading("개인화 연습", 10);
+            personalStart = ActionButton("개인화 연습 시작", () => Begin(false, false, false, PersonalAction.Train), true);
+            personalOpen = ActionButton("내 연습 기록 열기", () => Begin(false, false, false, PersonalAction.Review), false);
             Heading("측정과 비교", 10);
             practice = ActionButton("워밍업 8회", () => Begin(false, false, true), false);
             start = ActionButton("8방향 측정 시작", () => Begin(false, false), true);
@@ -313,6 +317,8 @@ namespace VectorTune
             apply.Enabled = save.Enabled && candidate.Gains.Any(g => g != 1);
             UpdateWindowsControls();
             practice.Enabled = start.Enabled;
+            personalStart.Enabled = personalOpen.Enabled = start.Enabled;
+            if (undoPractice != null) undoPractice.Enabled = idle && !WindowsFilterBusy && practiceJournal != null && practiceJournal.Previous != null;
             dashboard.Visible = idle;
             arena.Visible = !idle;
         }
@@ -342,7 +348,7 @@ namespace VectorTune
             if (cursorHidden) { Cursor.Show(); cursorHidden = false; }
         }
 
-        void Begin(bool comparing, bool sameGain, bool warmup = false)
+        void Begin(bool comparing, bool sameGain, bool warmup = false, PersonalAction personalAction = PersonalAction.None)
         {
             var device = devices.SelectedItem as MouseSource;
             if (device == null || !Idle || WindowsFilterBusy) return;
@@ -363,6 +369,7 @@ namespace VectorTune
             pendingComparing = comparing;
             pendingSameGain = sameGain;
             pendingPractice = warmup;
+            pendingPersonal = personalAction;
             gate = new DeviceGate(device.Handle, pulsarHandles);
             selected = IntPtr.Zero;
             selectedLabel = device.Handle == IntPtr.Zero ? null : device.Label;
@@ -417,7 +424,11 @@ namespace VectorTune
             if (verified != null) { selectedLabel = verified.Label; selectedPath = verified.DevicePath; }
             confirming = false;
             armed = showLast = false;
-            if (run == null)
+            if (run == null && pendingPersonal != PersonalAction.None)
+            {
+                if (!OpenPersonalSession()) return;
+            }
+            else if (run == null)
                 run = pendingPractice ? Session.Practice((int)dpi.Value, random)
                     : new Session(pendingComparing, (int)dpi.Value, candidate, random, pendingSameGain);
             else
@@ -545,8 +556,21 @@ namespace VectorTune
             else if (!run.Comparing && !run.Warmup && run.Index <= 64 && run.Index % 16 == 0)
             {
                 int hits = run.Results.Skip(run.Index - 16).Count(r => r.Hit);
-                status.Text = String.Format("첫 측정 {0}/64회 · 최근 16회 중 {1}회 적중. {2}  ·  Space로 계속",
+                status.Text = String.Format((run.Personal ? "개인화 연습" : "첫 측정") + " {0}/64회 · 최근 16회 중 {1}회 적중. {2}  ·  Space로 계속",
                     run.Index, hits, run.Rechecking ? "후보 방향을 다시 확인해요." : "손을 제자리로 옮기세요.");
+            }
+            else if (run.Personal)
+            {
+                var click = run.Results[run.Index - 1];
+                string cue;
+                switch (FlickReport.Classify(click))
+                {
+                    case FlickKind.Short: cue = "목표보다 짧게 멈췄어요."; break;
+                    case FlickKind.Long: cue = "목표를 지나쳤어요."; break;
+                    case FlickKind.Side: cue = "거리보다 옆 방향으로 빗나갔어요."; break;
+                    default: cue = "표적 안에 들어왔어요."; break;
+                }
+                status.Text = Labels[click.Trial.Direction] + " · " + cue + " 손을 제자리에 놓고 Space를 누르세요.";
             }
             else status.Text = "손을 제자리로 옮긴 뒤 Space를 눌러 다음 표적을 여세요.  ·  Esc로 중단";
             arena.Invalidate();
@@ -589,11 +613,13 @@ namespace VectorTune
 
         void Finish()
         {
+            if (run.Personal) { FinishPersonalSession(); return; }
             if (run.Warmup)
             {
                 Stop(String.Format("워밍업 완료 · 8회 중 {0}회 적중. 이제 8방향 측정을 시작하세요.", run.Results.Count(r => r.Hit)));
                 return;
             }
+            showingPractice = false;
             if (!run.SameGain) flickReport = new FlickReport(run, selectedLabel, (int)dpi.Value);
             if (run.Comparing)
             {
@@ -641,6 +667,7 @@ namespace VectorTune
                 if (d.ShowDialog(this) == DialogResult.OK)
                     try {
                         candidate = GainProfile.Load(d.FileName);
+                        showingPractice = false;
                         if (candidate.ReferenceDpi > 0) dpi.Value = candidate.ReferenceDpi;
                         hasProfile = true;
                         profileTitle = "불러온 방향별 감도";
@@ -713,10 +740,13 @@ namespace VectorTune
                 }
                 return;
             }
-            string title = run.Warmup ? "워밍업" : run.Comparing ? (run.SameGain ? "기본끼리 대조" : "블라인드 비교") : (run.Rechecking ? "후보 방향 재확인" : "8방향 측정");
+            string title = run.Personal ? (run.Rechecking ? "개인화 · 집중 연습" : "개인화 · 8방향 연습") :
+                run.Warmup ? "워밍업" : run.Comparing ? (run.SameGain ? "기본끼리 대조" : "블라인드 비교") : (run.Rechecking ? "후보 방향 재확인" : "8방향 측정");
             Write(g, title, 20, Ink, 24, 20, true);
             string count = String.Format("표적 {0} / {1}", Math.Min(run.Index + 1, run.Trials.Count), run.Trials.Count);
-            if (run.Warmup) count += "  ·  연습 클릭은 보정에서 제외";
+            if (run.Personal) count += (run.Trials[run.Index].DistanceFactor < 1 ? "  ·  가까운 표적" : "  ·  먼 표적") +
+                (run.Rechecking ? "  ·  자주 빗나간 방향 다시 확인" : "  ·  현재 배율로 첫 클릭");
+            else if (run.Warmup) count += "  ·  연습 클릭은 보정에서 제외";
             else if (!run.Comparing)
                 count += run.Rechecking ? "  ·  후보 방향당 8회 확인" : "  ·  첫 클릭 64회";
             Write(g, count, 11, Muted, 26, 66, false);

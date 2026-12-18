@@ -62,7 +62,7 @@ namespace VectorTune
 
         void UpdateFlickTab()
         {
-            if (!hasProfile)
+            if (!hasProfile || showingPractice)
             {
                 resultTabs.TabPages.Remove(flickTab);
                 return;

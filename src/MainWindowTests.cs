@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
@@ -124,6 +125,7 @@ namespace VectorTune
             while (run != null) CompleteTestTrial(handle);
             if (hasProfile || flickReport != null || !status.Text.Contains("워밍업 완료"))
                 throw new InvalidOperationException("Practice published a calibration");
+            CheckPersonalFlow(device, confirmation);
             PressTestButton(start);
             HandleConfirmPacket(confirmation);
             if (!run.Trials.Any() || run.Index != 0) throw new InvalidOperationException("Confirmation became a trial");
@@ -175,7 +177,7 @@ namespace VectorTune
             winFilter = new FilterSupervisor(delegate { return child; }, null, null);
             winFilter.Changed += OnWindowsFilterChanged;
             winFilter.Start("test");
-            if (practice.Enabled || compareSame.Enabled || start.Enabled || compare.Enabled || !apply.Enabled)
+            if (practice.Enabled || personalStart.Enabled || personalOpen.Enabled || compareSame.Enabled || start.Enabled || compare.Enabled || !apply.Enabled)
                 throw new InvalidOperationException("Measurements enabled while preparing filter");
             child.Ready();
             if (!apply.Text.Contains("켜짐")) throw new InvalidOperationException("Ready state missing");
@@ -186,6 +188,49 @@ namespace VectorTune
                 throw new InvalidOperationException("Controls did not recover");
             CloseWindowsFilter();
             CheckMinimumResultsLayout();
+        }
+
+        void CheckPersonalFlow(MouseSource device, MousePacket confirmation)
+        {
+            practiceFolder = Path.Combine(Path.GetTempPath(), "vt-practice-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                PressTestButton(personalOpen);
+                HandleConfirmPacket(confirmation);
+                if (!Idle || !status.Text.Contains("아직 없어요") || Directory.Exists(practiceFolder))
+                    throw new InvalidOperationException("Reading an empty journal created or modified a profile");
+                PressTestButton(personalStart);
+                HandleConfirmPacket(confirmation);
+                CompleteTestTrial(device.Handle);
+                Stop("취소");
+                if (Directory.Exists(practiceFolder)) throw new InvalidOperationException("Cancelled practice was saved");
+                for (int round = 1; round <= 2; round++)
+                {
+                    PressTestButton(personalStart);
+                    HandleConfirmPacket(confirmation);
+                    if (!run.Personal || activePractice.Sessions != round - 1 || run.Index != 0)
+                        throw new InvalidOperationException("Reopen personal practice with the last completed state");
+                    while (run != null) CompleteTestTrial(device.Handle);
+                    if (!Idle || !showingPractice || !hasProfile || !undoPractice.Enabled ||
+                        Math.Abs(candidate.Gains[0] - (1 - round * 0.01)) > 1e-10 ||
+                        candidate.Gains.Skip(1).Any(g => g != 1) || practiceJournal.Sessions != round)
+                        throw new InvalidOperationException("Incremental directional practice did not reach the result screen");
+                }
+                var stale = practiceJournal;
+                PressTestButton(personalOpen);
+                HandleConfirmPacket(confirmation);
+                PressTestButton(undoPractice);
+                if (practiceJournal.Sessions != 2 || candidate.Gains[0] != 0.99 || undoPractice != null ||
+                    PracticeJournal.Open(practiceFolder, device.DevicePath.ToUpperInvariant(), (int)dpi.Value).Current.Gains[0] != 0.99)
+                    throw new InvalidOperationException("Undo was not durable");
+                bool refused = false;
+                try { stale.Finish(stale.Current); } catch (InvalidOperationException) { refused = true; }
+                if (!refused || PracticeJournal.Open(practiceFolder, device.DevicePath, 3100).Sessions != 0 ||
+                    PracticeJournal.Open(practiceFolder, "another-device", (int)dpi.Value).Sessions != 0)
+                    throw new InvalidOperationException("Isolation or stale write protection failed");
+                Console.WriteLine("PASS: personal practice buttons / cancellation / 2 sessions / history / undo / isolation");
+            }
+            finally { if (Directory.Exists(practiceFolder)) Directory.Delete(practiceFolder, true); }
         }
 
         void CheckMinimumResultsLayout()

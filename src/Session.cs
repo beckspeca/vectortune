@@ -65,6 +65,7 @@ namespace VectorTune
         public readonly bool Comparing;
         public readonly bool SameGain;
         public readonly bool Warmup;
+        public readonly bool Personal;
         public readonly List<Trial> Trials = new List<Trial>();
         public readonly List<Result> Results = new List<Result>();
         public readonly IList<double>[] Samples = NewSamples();
@@ -105,9 +106,17 @@ namespace VectorTune
             return new Session(false, dpi, null, random, false, true);
         }
 
-        private Session(bool comparing, int dpi, GainProfile candidate, Random random, bool sameGain, bool warmup)
+        internal static Session PersonalPractice(int dpi, GainProfile current, Random random)
+        {
+            if (current == null || current.ReferenceDpi != dpi)
+                throw new ArgumentException("A personal profile for this DPI is required.");
+            return new Session(false, dpi, current, random, false, false, true);
+        }
+
+        private Session(bool comparing, int dpi, GainProfile candidate, Random random, bool sameGain, bool warmup, bool personal = false)
         {
             Warmup = warmup;
+            Personal = personal;
             Comparing = comparing;
             SameGain = comparing && sameGain;
             profile = candidate;
@@ -120,6 +129,7 @@ namespace VectorTune
             {
                 double factor = 1;
                 if (comparing) factor = ((round == 0) == farFirst) ? FarFactor : NearFactor;
+                if (personal) factor = PracticeDistance(round);
                 for (int block = 0; block < (comparing ? 2 : 1); block++)
                 {
                     // Each block gets its own shuffle so the second condition cannot rely on remembered order.
@@ -133,6 +143,8 @@ namespace VectorTune
             planned = comparing || warmup;
             if (!planned) currentPath = new PacketPath();
         }
+
+        static double PracticeDistance(int round) { return round % 2 == 0 ? NearFactor : FarFactor; }
 
         private Trial MakeTrial(int direction, int round, int block, bool corrected, double factor, bool repeat)
         {
@@ -159,7 +171,8 @@ namespace VectorTune
         {
             if (Complete) return;
             if (currentPath != null && (dx != 0 || dy != 0)) currentPath.Add(dx, dy);
-            double gain = Trials[Index].Corrected && !SameGain && profile != null ? profile.Gain(dx, dy) : 1;
+            bool useProfile = Personal || (Trials[Index].Corrected && !SameGain);
+            double gain = useProfile && profile != null ? profile.Gain(dx, dy) : 1;
             X += dx * gain;
             Y += dy * gain;
         }
@@ -202,7 +215,7 @@ namespace VectorTune
             if (candidates.Count == 0) return;
             for (int round = 0; round < RepeatTrialsPerDirection; round++)
                 foreach (int direction in Shuffled(candidates.ToArray(), random))
-                    Trials.Add(MakeTrial(direction, round, 0, false, 1, true));
+                    Trials.Add(MakeTrial(direction, round, 0, false, Personal ? PracticeDistance(round) : 1, true));
         }
 
         public static double Median(IEnumerable<double> values)

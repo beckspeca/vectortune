@@ -103,6 +103,7 @@ namespace VectorTune
             overviewScroll.SuspendLayout();
             try
             {
+                undoPractice = null;
                 while (overviewScroll.Controls.Count > 0) overviewScroll.Controls[0].Dispose();
                 var body = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 0, BackColor = Color.White };
@@ -112,7 +113,8 @@ namespace VectorTune
                 bool ready = hasProfile || lastComparison != null;
                 dashboardTitle.Text = ready ? profileTitle : "마우스 감도 측정";
                 overview.Text = ready ? "결과 요약" : "측정 안내";
-                if (lastComparison != null)
+                if (showingPractice) DrawPracticeOverview(body);
+                else if (lastComparison != null)
                 {
                     ComparisonStats s = lastComparison;
                     int split = decisionText.IndexOf(" · ", StringComparison.Ordinal);
@@ -145,6 +147,7 @@ namespace VectorTune
                 {
                     AddDashboardHeading(body, "측정 준비");
                     AddDashboardRow(body, "입력 장치", "왼쪽에서 마우스를 고르고 평소 사용하는 DPI를 입력하세요.");
+                    AddDashboardRow(body, "개인화 연습", "가까운 표적과 먼 표적을 8방향으로 조준해요. 자주 짧거나 길게 움직인 방향을 다시 연습하면 다음 회차의 감도가 자동으로 조정돼요.");
                     AddDashboardRow(body, "워밍업", "처음이라면 8회 연습으로 손을 놓는 위치와 클릭 거리를 익히세요.");
                     AddDashboardRow(body, "8방향 측정", "측정 시작을 누르고 같은 마우스를 움직여 클릭하세요. 첫 클릭 64회 뒤 후보 방향만 8회씩 다시 재요.");
                     AddDashboardRow(body, "기본끼리 대조", "같은 감도로 32회 클릭해 평소 오차가 얼마나 달라지는지 기록해요.");
