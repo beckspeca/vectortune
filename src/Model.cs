@@ -57,12 +57,17 @@ namespace VectorTune
         {
             if (!Measurement.Finite(dx) || !Measurement.Finite(dy) || (dx == 0 && dy == 0))
                 return 1;
-            double position = Measurement.DirectionPosition(dx, dy);
-            int left = (int)position;
-            double t = position - left;
-            // Smoothstep preserves center values and has a continuous slope at every sector center.
-            double weight = t * t * (3 - 2 * t);
+            int left;
+            double weight = Interpolation(dx, dy, out left);
             return gains[left] + weight * (gains[(left + 1) % DirectionCount] - gains[left]);
+        }
+
+        internal static double Interpolation(double dx, double dy, out int left)
+        {
+            double position = Measurement.DirectionPosition(dx, dy);
+            left = (int)position;
+            double t = position - left;
+            return t * t * (3 - 2 * t);
         }
 
         public static GainProfile Load(string path)
@@ -111,6 +116,17 @@ namespace VectorTune
 
         public void Save(string path)
         {
+            AtomicFile.Write(path, delegate(FileStream file) {
+                DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(ProfileDocument));
+                serializer.WriteObject(file, new ProfileDocument { Version = 1, Gains = gains, Dpi = ReferenceDpi });
+            });
+        }
+    }
+
+    internal static class AtomicFile
+    {
+        internal static void Write(string path, Action<FileStream> write)
+        {
             string destination = Path.GetFullPath(path);
             string directory = Path.GetDirectoryName(destination);
             Directory.CreateDirectory(directory);
@@ -119,8 +135,7 @@ namespace VectorTune
             {
                 using (FileStream file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(ProfileDocument));
-                    serializer.WriteObject(file, new ProfileDocument { Version = 1, Gains = gains, Dpi = ReferenceDpi });
+                    write(file);
                     file.Flush(true);
                 }
                 if (!File.Exists(destination))

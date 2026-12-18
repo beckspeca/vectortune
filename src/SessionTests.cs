@@ -77,6 +77,7 @@ namespace VectorTune
         static void Main()
         {
             ModelTests.Run();
+            FlickTests.Run();
             MainWindowTests.Run();
             var learn = new Session(false, 1600, GainProfile.Identity(), new Random(9));
             while (learn.Results.Count < 64)

@@ -119,6 +119,11 @@ namespace VectorTune
             registered = true;
             SyncButtons();
             var confirmation = new MousePacket { Device = handle, Dx = 1, LeftDown = true };
+            PressTestButton(practice);
+            HandleConfirmPacket(confirmation);
+            while (run != null) CompleteTestTrial(handle);
+            if (hasProfile || flickReport != null || !status.Text.Contains("워밍업 완료"))
+                throw new InvalidOperationException("Practice published a calibration");
             PressTestButton(start);
             HandleConfirmPacket(confirmation);
             if (!run.Trials.Any() || run.Index != 0) throw new InvalidOperationException("Confirmation became a trial");
@@ -136,11 +141,17 @@ namespace VectorTune
             while (run != null) CompleteTestTrial(handle);
             if (!hasProfile || candidate.Gains[0] != 0.95 || candidate.Gains.Count(g => g != 1) != 1)
                 throw new InvalidOperationException("Confirmed directional fit not used by form");
+            if (!resultTabs.TabPages.Contains(flickTab) || flickReport.Before.Length != 64 || flickReport.After != null)
+                throw new InvalidOperationException("First measurement includes repeat samples or fabricated corrected data");
             foreach (var button in new[] { compareSame, compare })
             {
                 PressTestButton(button);
                 HandleConfirmPacket(confirmation);
                 while (run != null) CompleteTestTrial(handle);
+                if (button == compareSame && flickReport.After != null)
+                    throw new InvalidOperationException("Control presented as after calibration");
+                if (button == compare && (flickReport.Before.Length != 16 || flickReport.After.Length != 16))
+                    throw new InvalidOperationException("Blind comparison endpoints missing");
                 var labels = overviewScroll.Controls[0].Controls.OfType<Label>().Select(label => label.Text).ToArray();
                 if (!labels.Contains("가까운 표적") || !labels.Contains("먼 표적") || resultTabs.SelectedTab != overview || gainList.Rows.Count != 8)
                     throw new InvalidOperationException("Distance summaries missing from results");
@@ -164,7 +175,7 @@ namespace VectorTune
             winFilter = new FilterSupervisor(delegate { return child; }, null, null);
             winFilter.Changed += OnWindowsFilterChanged;
             winFilter.Start("test");
-            if (compareSame.Enabled || start.Enabled || compare.Enabled || !apply.Enabled)
+            if (practice.Enabled || compareSame.Enabled || start.Enabled || compare.Enabled || !apply.Enabled)
                 throw new InvalidOperationException("Measurements enabled while preparing filter");
             child.Ready();
             if (!apply.Text.Contains("켜짐")) throw new InvalidOperationException("Ready state missing");
@@ -196,8 +207,20 @@ namespace VectorTune
                 if (gainList.Rows.Cast<DataGridViewRow>().Any(row => row.Height <
                     row.GetPreferredHeight(row.Index, DataGridViewAutoSizeRowMode.AllCellsExceptHeader, true)))
                     throw new InvalidOperationException("A direction's reason is clipped at minimum size");
+                resultTabs.SelectedTab = flickTab;
+                for (int i = 0; i <= 8; i++)
+                {
+                    flickDirection.SelectedIndex = i;
+                    using (var bitmap = new System.Drawing.Bitmap(flickPlot.Width, flickPlot.Height))
+                        flickPlot.DrawToBitmap(bitmap, flickPlot.ClientRectangle);
+                    if (flickPlot.Before.Length != (i == 0 ? 16 : 2) || flickPlot.After.Length != flickPlot.Before.Length ||
+                        flickPlot.Height < 120 || flickPlot.Width < 220 || !exportFlicks.Enabled ||
+                        flickNumbers.Bottom > flickNumbers.Parent.ClientSize.Height)
+                        throw new InvalidOperationException("Flick detail unavailable at minimum size");
+                }
             }
             finally { Hide(); }
         }
+
     }
 }

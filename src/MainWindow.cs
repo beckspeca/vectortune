@@ -103,7 +103,7 @@ namespace VectorTune
         readonly FlowLayoutPanel sidebar = new FlowLayoutPanel();
         readonly Arena arena = new Arena();
         readonly Label status = new Label();
-        readonly Button start, compare, compareSame, save, load, refresh, apply;
+        readonly Button practice, start, compare, compareSame, save, load, refresh, apply;
         readonly Button resumeButton = new Button();
         readonly Button cancelButton = new Button();
         readonly Label pauseHelp = new Label();
@@ -122,7 +122,7 @@ namespace VectorTune
         GainProfile candidate = GainProfile.Identity();
         string[] reasons = Enumerable.Repeat("측정 전", 8).ToArray();
         bool hasProfile, armed, captured, cursorHidden, dirty, registered;
-        bool confirming, paused, deviceLost, pendingComparing, pendingSameGain;
+        bool confirming, paused, deviceLost, pendingComparing, pendingSameGain, pendingPractice;
         double confirmX, confirmY;
         Rectangle previousClip;
         Mutex inputOwner;
@@ -178,6 +178,7 @@ namespace VectorTune
             dpi.Width = 198;
             sidebar.Controls.Add(dpi);
             Heading("측정과 비교", 10);
+            practice = ActionButton("워밍업 8회", () => Begin(false, false, true), false);
             start = ActionButton("8방향 측정 시작", () => Begin(false, false), true);
             compareSame = ActionButton("기본끼리 대조", () => Begin(true, true), false);
             compare = ActionButton("기본·보정 블라인드 비교", () => Begin(true, false), false);
@@ -311,6 +312,7 @@ namespace VectorTune
             save.Enabled = hasProfile && idle;
             apply.Enabled = save.Enabled && candidate.Gains.Any(g => g != 1);
             UpdateWindowsControls();
+            practice.Enabled = start.Enabled;
             dashboard.Visible = idle;
             arena.Visible = !idle;
         }
@@ -340,7 +342,7 @@ namespace VectorTune
             if (cursorHidden) { Cursor.Show(); cursorHidden = false; }
         }
 
-        void Begin(bool comparing, bool sameGain)
+        void Begin(bool comparing, bool sameGain, bool warmup = false)
         {
             var device = devices.SelectedItem as MouseSource;
             if (device == null || !Idle || WindowsFilterBusy) return;
@@ -360,6 +362,7 @@ namespace VectorTune
             }
             pendingComparing = comparing;
             pendingSameGain = sameGain;
+            pendingPractice = warmup;
             gate = new DeviceGate(device.Handle, pulsarHandles);
             selected = IntPtr.Zero;
             selectedLabel = device.Handle == IntPtr.Zero ? null : device.Label;
@@ -415,7 +418,8 @@ namespace VectorTune
             confirming = false;
             armed = showLast = false;
             if (run == null)
-                run = new Session(pendingComparing, (int)dpi.Value, candidate, random, pendingSameGain);
+                run = pendingPractice ? Session.Practice((int)dpi.Value, random)
+                    : new Session(pendingComparing, (int)dpi.Value, candidate, random, pendingSameGain);
             else
                 run.ResetCurrent();
             paused = deviceLost = false;
@@ -538,6 +542,12 @@ namespace VectorTune
             run.Click(trialClock.Elapsed.TotalMilliseconds);
             armed = false;
             if (run.Complete) Finish();
+            else if (!run.Comparing && !run.Warmup && run.Index <= 64 && run.Index % 16 == 0)
+            {
+                int hits = run.Results.Skip(run.Index - 16).Count(r => r.Hit);
+                status.Text = String.Format("첫 측정 {0}/64회 · 최근 16회 중 {1}회 적중. {2}  ·  Space로 계속",
+                    run.Index, hits, run.Rechecking ? "후보 방향을 다시 확인해요." : "손을 제자리로 옮기세요.");
+            }
             else status.Text = "손을 제자리로 옮긴 뒤 Space를 눌러 다음 표적을 여세요.  ·  Esc로 중단";
             arena.Invalidate();
         }
@@ -579,6 +589,12 @@ namespace VectorTune
 
         void Finish()
         {
+            if (run.Warmup)
+            {
+                Stop(String.Format("워밍업 완료 · 8회 중 {0}회 적중. 이제 8방향 측정을 시작하세요.", run.Results.Count(r => r.Hit)));
+                return;
+            }
+            if (!run.SameGain) flickReport = new FlickReport(run, selectedLabel, (int)dpi.Value);
             if (run.Comparing)
             {
                 lastComparison = run.Statistics();
@@ -598,8 +614,7 @@ namespace VectorTune
             else
             {
                 lastComparison = null;
-                candidate = Measurement.FitConfirmed(run.Samples, run.RepeatSamples, out reasons);
-                candidate = new GainProfile(candidate.Gains, (int)dpi.Value);
+                candidate = run.FitProfile((int)dpi.Value, out reasons);
                 hasProfile = true;
                 profileTitle = "측정한 방향별 감도";
                 int changed = candidate.Gains.Count(g => g != 1);
@@ -632,6 +647,7 @@ namespace VectorTune
                         summary = "저장한 8방향 배율로 블라인드 비교를 진행할 수 있어요.";
                         reasons = Enumerable.Repeat("저장한 값", 8).ToArray();
                         lastComparison = null;
+                        flickReport = null;
                         UpdateDashboard();
                         status.Text = Path.GetFileName(d.FileName);
                         SyncButtons(); arena.Invalidate();
@@ -697,10 +713,11 @@ namespace VectorTune
                 }
                 return;
             }
-            string title = run.Comparing ? (run.SameGain ? "기본끼리 대조" : "블라인드 비교") : (run.Rechecking ? "후보 방향 재확인" : "8방향 측정");
+            string title = run.Warmup ? "워밍업" : run.Comparing ? (run.SameGain ? "기본끼리 대조" : "블라인드 비교") : (run.Rechecking ? "후보 방향 재확인" : "8방향 측정");
             Write(g, title, 20, Ink, 24, 20, true);
             string count = String.Format("표적 {0} / {1}", Math.Min(run.Index + 1, run.Trials.Count), run.Trials.Count);
-            if (!run.Comparing)
+            if (run.Warmup) count += "  ·  연습 클릭은 보정에서 제외";
+            else if (!run.Comparing)
                 count += run.Rechecking ? "  ·  후보 방향당 8회 확인" : "  ·  첫 클릭 64회";
             Write(g, count, 11, Muted, 26, 66, false);
             int progressWidth = Math.Max(1, w - 52);

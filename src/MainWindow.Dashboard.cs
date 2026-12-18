@@ -61,6 +61,7 @@ namespace VectorTune
             gainList.Columns[0].AutoSizeMode = gainList.Columns[1].AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
             gainList.Columns[2].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
             directions.Controls.Add(gainList);
+            BuildFlickTab();
             dashboard.Controls.Add(resultTabs);
             dashboard.Controls.Add(header);
             UpdateDashboard();
@@ -123,6 +124,7 @@ namespace VectorTune
                     AddDashboardRow(body, "첫 클릭 시간", String.Format("{0:0} → {1:0} ms  ·  쌍별 변화 중앙값 {2:+0;-0;0} ms",
                         s.MedianMillisecondsBefore, s.MedianMillisecondsAfter, s.MedianPairedTimeChange));
                     AddDashboardRow(body, "감도 대조", spreadText);
+                    if (!s.SameGain) AddDashboardRow(body, "첫 클릭 분석", "두 감도의 8방향 오차를 겹쳐 보고, 방향을 골라 실제 클릭 위치를 확인하세요.");
                     if (s.AdjustedDirectionPairs > 0)
                         AddDashboardRow(body, "보정한 방향", String.Format("해당 방향 표적 {0}쌍의 오차 감소 중앙값 {1:+0.0;-0.0;0.0}%p",
                             s.AdjustedDirectionPairs, 100 * s.AdjustedDirectionImprovement));
@@ -135,13 +137,15 @@ namespace VectorTune
                 {
                     AddDashboardHeading(body, "측정 프로필");
                     AddDashboardRow(body, "결과", summary);
-                    AddDashboardRow(body, "방향별 결과", "방향별 배율 탭에서 8개 방향의 배율과 판정 이유를 확인하세요.");
+                    AddDashboardRow(body, "방향별 결과", flickReport == null ? "방향별 배율 탭에서 저장한 값을 확인하세요."
+                        : "첫 클릭 분석 탭에서 짧거나 지나친 방향을, 방향별 배율 탭에서 보정값과 이유를 확인하세요.");
                     AddDashboardRow(body, "다음 단계", "같은 기기와 DPI로 기본끼리 대조를 마친 뒤 기본·보정 블라인드 비교를 실행하세요.");
                 }
                 else
                 {
                     AddDashboardHeading(body, "측정 준비");
                     AddDashboardRow(body, "입력 장치", "왼쪽에서 마우스를 고르고 평소 사용하는 DPI를 입력하세요.");
+                    AddDashboardRow(body, "워밍업", "처음이라면 8회 연습으로 손을 놓는 위치와 클릭 거리를 익히세요.");
                     AddDashboardRow(body, "8방향 측정", "측정 시작을 누르고 같은 마우스를 움직여 클릭하세요. 첫 클릭 64회 뒤 후보 방향만 8회씩 다시 재요.");
                     AddDashboardRow(body, "기본끼리 대조", "같은 감도로 32회 클릭해 평소 오차가 얼마나 달라지는지 기록해요.");
                     AddDashboardRow(body, "블라인드 비교", "가까운 표적과 먼 표적에서 기본과 보정을 번갈아 써요. 정확도와 첫 클릭 시간을 함께 확인해요.");
@@ -158,6 +162,7 @@ namespace VectorTune
                     }
                     gainList.ClearSelection();
                 }
+                UpdateFlickTab();
                 resultTabs.SelectedTab = overview;
                 overviewScroll.AutoScrollPosition = Point.Empty;
             }

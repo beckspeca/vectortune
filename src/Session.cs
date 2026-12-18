@@ -23,6 +23,8 @@ namespace VectorTune
     {
         public Trial Trial;
         public double DistanceError, Milliseconds;
+        internal double ForwardBias, SideBias;
+        internal PacketPath Path;
         // The projected target coordinates can round in either direction on the 8% circle.
         public bool Hit { get { return DistanceError <= Session.HitRadius + 1e-12; } }
     }
@@ -53,7 +55,7 @@ namespace VectorTune
     }
 
     // Targets are in raw counts. Rendering scales the same physical reach to fit the window.
-    public sealed class Session
+    public sealed partial class Session
     {
         public const double HitRadius = 0.08;
         public const double NearFactor = 0.65;
@@ -62,6 +64,7 @@ namespace VectorTune
 
         public readonly bool Comparing;
         public readonly bool SameGain;
+        public readonly bool Warmup;
         public readonly List<Trial> Trials = new List<Trial>();
         public readonly List<Result> Results = new List<Result>();
         public readonly IList<double>[] Samples = NewSamples();
@@ -80,6 +83,7 @@ namespace VectorTune
         private readonly int primaryCount;
         private int[] recheckDirections = new int[0];
         private bool planned;
+        private PacketPath currentPath;
 
         private static IList<double>[] NewSamples()
         {
@@ -92,7 +96,18 @@ namespace VectorTune
         }
 
         public Session(bool comparing, int dpi, GainProfile candidate, Random random, bool sameGain)
+            : this(comparing, dpi, candidate, random, sameGain, false)
         {
+        }
+
+        internal static Session Practice(int dpi, Random random)
+        {
+            return new Session(false, dpi, null, random, false, true);
+        }
+
+        private Session(bool comparing, int dpi, GainProfile candidate, Random random, bool sameGain, bool warmup)
+        {
+            Warmup = warmup;
             Comparing = comparing;
             SameGain = comparing && sameGain;
             profile = candidate;
@@ -100,7 +115,8 @@ namespace VectorTune
             Reach = dpi * 0.75;
             bool correctedFirst = random.Next(2) == 1;
             bool farFirst = random.Next(2) == 1;
-            for (int round = 0; round < (comparing ? 2 : 8); round++)
+            int rounds = warmup ? 1 : comparing ? 2 : 8;
+            for (int round = 0; round < rounds; round++)
             {
                 double factor = 1;
                 if (comparing) factor = ((round == 0) == farFirst) ? FarFactor : NearFactor;
@@ -114,7 +130,8 @@ namespace VectorTune
                 }
             }
             primaryCount = Trials.Count;
-            planned = comparing;
+            planned = comparing || warmup;
+            if (!planned) currentPath = new PacketPath();
         }
 
         private Trial MakeTrial(int direction, int round, int block, bool corrected, double factor, bool repeat)
@@ -141,6 +158,7 @@ namespace VectorTune
         public void Move(int dx, int dy)
         {
             if (Complete) return;
+            if (currentPath != null && (dx != 0 || dy != 0)) currentPath.Add(dx, dy);
             double gain = Trials[Index].Corrected && !SameGain && profile != null ? profile.Gain(dx, dy) : 1;
             X += dx * gain;
             Y += dy * gain;
@@ -151,6 +169,7 @@ namespace VectorTune
         {
             if (Complete) return;
             X = Y = 0;
+            if (currentPath != null) currentPath = new PacketPath();
         }
 
         public void Click(double milliseconds)
@@ -160,10 +179,13 @@ namespace VectorTune
             double distance = trial.Distance > 0 ? trial.Distance : Reach;
             double x = X - trial.TargetX, y = Y - trial.TargetY;
             double error;
-            if (!Comparing && Measurement.TryError(X, Y, trial.TargetX, trial.TargetY, out error))
+            if (!Comparing && !Warmup && Measurement.TryError(X, Y, trial.TargetX, trial.TargetY, out error))
                 (trial.Repeat ? RepeatSamples : Samples)[trial.Direction].Add(error);
             Results.Add(new Result { Trial = trial, DistanceError = Math.Sqrt(x*x + y*y) / distance,
-                Milliseconds = milliseconds });
+                ForwardBias = (x * trial.TargetX + y * trial.TargetY) / (distance * distance),
+                SideBias = (y * trial.TargetX - x * trial.TargetY) / (distance * distance),
+                Path = currentPath, Milliseconds = milliseconds });
+            if (currentPath != null) currentPath = new PacketPath();
             X = Y = 0;
             if (!planned && Results.Count == primaryCount) PlanRecheck();
         }
