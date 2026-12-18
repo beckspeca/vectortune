@@ -106,6 +106,7 @@ namespace VectorTune
         readonly Button start, compare, compareSame, save, load, refresh, apply;
         readonly Button resumeButton = new Button();
         readonly Button cancelButton = new Button();
+        readonly Label pauseHelp = new Label();
         readonly System.Windows.Forms.Timer render = new System.Windows.Forms.Timer();
         readonly Stopwatch trialClock = new Stopwatch();
         readonly Random random = new Random();
@@ -216,6 +217,11 @@ namespace VectorTune
                 ForeColor = primary ? Color.White : Ink, BackColor = primary ? Pine : Color.White,
                 Margin = new Padding(3, 3, 3, 2), UseVisualStyleBackColor = false };
             b.FlatAppearance.BorderColor = primary ? Pine : Color.FromArgb(191, 205, 196);
+            b.EnabledChanged += delegate {
+                b.BackColor = b.Enabled ? (primary ? Pine : Color.White) : SystemColors.Control;
+                b.ForeColor = b.Enabled ? (primary ? Color.White : Ink) : SystemColors.GrayText;
+                b.FlatAppearance.BorderColor = b.Enabled && primary ? Pine : Color.FromArgb(191, 205, 196);
+            };
             if (action != null) b.Click += (s, e) => action();
             sidebar.Controls.Add(b);
             return b;
@@ -223,13 +229,18 @@ namespace VectorTune
 
         void BuildPauseButtons()
         {
+            pauseHelp.Visible = false;
+            pauseHelp.ForeColor = Muted;
+            pauseHelp.UseMnemonic = false;
+            arena.Controls.Add(pauseHelp);
             foreach (Button b in new[] { resumeButton, cancelButton })
             {
                 b.Width = 300; b.Height = 38; b.FlatStyle = FlatStyle.Flat; b.Visible = false;
-                b.UseVisualStyleBackColor = false; b.TabStop = false;
+                b.UseVisualStyleBackColor = false; b.TabStop = true;
                 arena.Controls.Add(b);
             }
             resumeButton.ForeColor = Color.White; resumeButton.BackColor = Pine;
+            resumeButton.TabIndex = 0; cancelButton.TabIndex = 1;
             resumeButton.FlatAppearance.BorderColor = Pine;
             cancelButton.ForeColor = Ink; cancelButton.BackColor = Color.White;
             cancelButton.FlatAppearance.BorderColor = Color.FromArgb(191, 205, 196);
@@ -240,17 +251,26 @@ namespace VectorTune
 
         void LayoutPauseButtons()
         {
-            int x = Math.Max(10, (arena.ClientSize.Width - resumeButton.Width) / 2);
-            int y = Math.Max(210, arena.ClientSize.Height / 2 + 10);
+            const int x = 26;
+            int textWidth = Math.Max(1, arena.ClientSize.Width - 2 * x);
+            pauseHelp.SetBounds(x, 70, textWidth, pauseHelp.GetPreferredSize(new Size(textWidth, 0)).Height);
+            int y = pauseHelp.Bottom + 16;
             resumeButton.Location = new Point(x, y);
             cancelButton.Location = new Point(x, y + 48);
         }
 
         void ShowPauseButtons(bool show)
         {
+            if (show)
+                pauseHelp.Text = String.Format("완료한 표적 {0} / {1}개\n{2}\nEnter로 {3} · Esc로 측정 취소",
+                    run.Index, run.Trials.Count,
+                    deviceLost ? "같은 마우스를 다시 연결한 뒤 움직임과 클릭으로 장치를 확인하세요."
+                               : "이어서 측정하면 진행 중이던 표적 한 개만 처음부터 다시 시작해요.",
+                    deviceLost ? "장치 확인" : "이어서 측정");
             resumeButton.Text = deviceLost ? "같은 마우스를 다시 연결했어요 · 장치 확인" : "이어서 측정 (진행 중이던 표적은 처음부터)";
             LayoutPauseButtons();
             resumeButton.Visible = cancelButton.Visible = show;
+            pauseHelp.Visible = show;
             if (show) { resumeButton.BringToFront(); cancelButton.BringToFront(); }
         }
 
@@ -464,6 +484,16 @@ namespace VectorTune
         {
             bool busy = run != null || confirming;
             if (busy && key == Keys.Escape) { Stop("측정을 중단했어요."); return true; }
+            if (paused && key == Keys.Enter)
+            {
+                if ((msg.LParam.ToInt64() & (1L << 30)) == 0)
+                {
+                    if (cancelButton.Focused) cancelButton.PerformClick();
+                    else ResumeRun();
+                }
+                return true;
+            }
+            if (paused) return base.ProcessCmdKey(ref msg, key);
             if (busy && key == Keys.Space)
             {
                 // Ignore keyboard auto-repeat so that a held key cannot start the next target.
@@ -645,12 +675,6 @@ namespace VectorTune
             if (paused)
             {
                 Write(g, deviceLost ? "마우스 연결이 끊겼어요" : "일시 중지", 20, Ink, 24, 20, true);
-                int done = run == null ? 0 : run.Index;
-                int total = run == null ? 0 : run.Trials.Count;
-                string note = String.Format("완료한 표적 {0}개는 보존했어요 (전체 {1}개).\n{2}", done, total,
-                    deviceLost ? "같은 마우스를 다시 연결하고 아래 버튼으로 움직임과 클릭을 확인하면 이어갈 수 있어요."
-                               : "이어가면 진행 중이던 표적 한 개만 처음부터 다시 시작해요.");
-                WriteBlock(g, note, 11, Muted, 26, 70, Math.Max(120, w - 52), true);
                 return;
             }
             if (confirming)

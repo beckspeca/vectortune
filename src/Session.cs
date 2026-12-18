@@ -23,7 +23,8 @@ namespace VectorTune
     {
         public Trial Trial;
         public double DistanceError, Milliseconds;
-        public bool Hit { get { return DistanceError <= Session.HitRadius; } }
+        // The projected target coordinates can round in either direction on the 8% circle.
+        public bool Hit { get { return DistanceError <= Session.HitRadius + 1e-12; } }
     }
 
     public sealed class DistanceStats
@@ -304,6 +305,8 @@ namespace VectorTune
                 return "속도 확인 · 오차는 줄었지만 첫 클릭이 느려졌어요. 같은 속도로 다시 비교하세요.";
             if (s.HitsAfter < s.HitsBefore)
                 return "적중 확인 · 오차는 줄었지만 표적 안에 들어간 첫 클릭이 줄었어요.";
+            if (s.AdjustedDirectionPairs == 0 || s.AdjustedDirectionImprovement <= 1e-9)
+                return "다시 비교 · 전체 오차는 줄었지만 배율을 바꾼 방향에서는 개선을 확인하지 못했어요.";
             return "이번 비교에서 보정 우세 · 두 거리에서 오차가 줄었어요. 다음 측정에서도 확인해 보세요.";
         }
     }

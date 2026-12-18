@@ -46,6 +46,26 @@ namespace VectorTune
             Check(mixed.Interpret(mixed.Statistics(), 0).StartsWith("다시 비교"), "wins at just one distance");
             var scattered = Example(fitted, false, t => t.Direction < 5 ? 0.04 : -0.02, 0);
             Check(scattered.Interpret(scattered.Statistics(), 0).StartsWith("다시 비교"), "ten total wins insufficient");
+            foreach (double localChange in new[] { 0.0, -0.02 })
+            {
+                var unchangedWins = Example(fitted, false, t => fitted.Gains[t.Direction] == 1 ? 0.03 : localChange, 0);
+                var stats = unchangedWins.Statistics();
+                Check(stats.Wins == 12 && stats.Distances.All(d => d.Wins == 6) &&
+                    stats.MedianPairedImprovement > 0.02 && stats.AdjustedDirectionPairs == 4,
+                    "all twelve wins came from unchanged directions");
+                Check(unchangedWins.Interpret(stats, 0).Contains("배율을 바꾼 방향"), "unchanged directions alone cannot justify a gain");
+            }
+            // 2000 DPI gives a far distance of 1725 counts and an exact 138-count hit radius.
+            var edge = new Session(true, 2000, fitted, new Random(7), true);
+            while (!edge.Complete)
+            {
+                Trial t = edge.Trials[edge.Index];
+                int outside = t.Corrected ? 1 : 0;
+                edge.Move((int)Math.Round(t.TargetX) + 138 + outside, (int)Math.Round(t.TargetY));
+                edge.Click(300);
+                if (t.Direction == 0 && t.DistanceFactor == Session.FarFactor)
+                    Check(edge.Results.Last().Hit == (outside == 0), "138 counts is a hit and 139 is a miss");
+            }
             var identical = Example(GainProfile.Identity(), false, t => 0.04, 0);
             Check(identical.Interpret(identical.Statistics(), 0).Contains("1배"), "identity gain never recommended");
             Check(control.Interpret(baseline, 0).StartsWith("같은 감도 대조 완료"), "control never recommends change");

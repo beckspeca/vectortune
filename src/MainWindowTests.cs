@@ -70,6 +70,9 @@ namespace VectorTune
     // hidden form. Synthetic packets and a fake filter child never change the system pointer.
     public sealed partial class MainWindow
     {
+        // This override exists only in SessionTests.exe. Layout the idle results view without activating it.
+        protected override bool ShowWithoutActivation { get { return true; } }
+
         static void PressTestButton(Button button)
         {
             if (!button.Enabled) throw new InvalidOperationException("Disabled button: " + button.Text);
@@ -124,7 +127,11 @@ namespace VectorTune
             HandleMeasurePacket(new MousePacket { Device = handle, Dx = 81 });
             OnWindowDeactivated();
             if (!paused || run.Index != 1 || captured) throw new InvalidOperationException("Lost completed trial on pause");
-            PressTestButton(resumeButton);
+            if (!resumeButton.TabStop || !cancelButton.TabStop || pauseHelp.Bottom + 16 != resumeButton.Top ||
+                start.BackColor != System.Drawing.SystemColors.Control)
+                throw new InvalidOperationException("Pause navigation, help or disabled state missing");
+            var resumeKey = Message.Create(IntPtr.Zero, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
+            if (!ProcessCmdKey(ref resumeKey, Keys.Enter)) throw new InvalidOperationException("Enter did not resume");
             if (paused || armed || run.Index != 1 || run.X != 0) throw new InvalidOperationException("Incomplete target was not reset");
             while (run != null) CompleteTestTrial(handle);
             if (!hasProfile || candidate.Gains[0] != 0.95 || candidate.Gains.Count(g => g != 1) != 1)
@@ -135,7 +142,7 @@ namespace VectorTune
                 HandleConfirmPacket(confirmation);
                 while (run != null) CompleteTestTrial(handle);
                 var labels = overviewScroll.Controls[0].Controls.OfType<Label>().Select(label => label.Text).ToArray();
-                if (!labels.Contains("가까운 표적") || !labels.Contains("먼 표적") || resultTabs.SelectedTab != overview || gainList.Items.Count != 8)
+                if (!labels.Contains("가까운 표적") || !labels.Contains("먼 표적") || resultTabs.SelectedTab != overview || gainList.Rows.Count != 8)
                     throw new InvalidOperationException("Distance summaries missing from results");
             }
             if (!spreadText.Contains("직전 같은 감도 대조")) throw new InvalidOperationException("Same-device control missing");
@@ -151,7 +158,8 @@ namespace VectorTune
             CompleteTestTrial(handle);
             OnDeviceChange(2, handle);
             if (!paused || !deviceLost || run.Index != 1) throw new InvalidOperationException("Disconnect lost progress");
-            PressTestButton(cancelButton);
+            var escapeKey = Message.Create(IntPtr.Zero, 0x100, (IntPtr)Keys.Escape, IntPtr.Zero);
+            if (!ProcessCmdKey(ref escapeKey, Keys.Escape) || !Idle) throw new InvalidOperationException("Escape did not cancel");
             var child = new TestFilterChild();
             winFilter = new FilterSupervisor(delegate { return child; }, null, null);
             winFilter.Changed += OnWindowsFilterChanged;
@@ -166,6 +174,30 @@ namespace VectorTune
             if (WindowsFilterBusy || !compareSame.Enabled || !apply.Text.Contains("꺼짐"))
                 throw new InvalidOperationException("Controls did not recover");
             CloseWindowsFilter();
+            CheckMinimumResultsLayout();
+        }
+
+        void CheckMinimumResultsLayout()
+        {
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Size = MinimumSize;
+            Location = new System.Drawing.Point(SystemInformation.VirtualScreen.Left - Width - 50, 0);
+            Show();
+            try
+            {
+                resultTabs.SelectedTab = directions;
+                using (var bitmap = new System.Drawing.Bitmap(Width, Height))
+                    DrawToBitmap(bitmap, new System.Drawing.Rectangle(System.Drawing.Point.Empty, Size));
+                int usedWidth = gainList.Columns.GetColumnsWidth(DataGridViewElementStates.Visible);
+                if (!gainList.Visible || usedWidth > gainList.ClientSize.Width ||
+                    gainList.Controls.OfType<HScrollBar>().Any(bar => bar.Visible))
+                    throw new InvalidOperationException("Directional results overflow the minimum window");
+                if (gainList.Rows.Cast<DataGridViewRow>().Any(row => row.Height <
+                    row.GetPreferredHeight(row.Index, DataGridViewAutoSizeRowMode.AllCellsExceptHeader, true)))
+                    throw new InvalidOperationException("A direction's reason is clipped at minimum size");
+            }
+            finally { Hide(); }
         }
     }
 }

@@ -12,7 +12,7 @@ namespace VectorTune
         readonly TabPage overview = new TabPage("측정 안내");
         readonly TabPage directions = new TabPage("방향별 배율");
         readonly Panel overviewScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-        readonly ListView gainList = new ListView();
+        readonly DataGridView gainList = new DataGridView();
         readonly Label dashboardTitle = new Label();
         ComparisonStats lastComparison;
         string decisionText, spreadText;
@@ -40,16 +40,26 @@ namespace VectorTune
             directions.BackColor = Color.White;
             gainList.AccessibleName = "방향별 보정 배율과 판정 이유";
             gainList.Dock = DockStyle.Fill;
-            gainList.View = View.Details;
-            gainList.FullRowSelect = true;
+            gainList.ReadOnly = true;
+            gainList.AllowUserToAddRows = gainList.AllowUserToDeleteRows = gainList.AllowUserToResizeRows = false;
+            gainList.AllowUserToResizeColumns = gainList.RowHeadersVisible = false;
+            gainList.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            gainList.MultiSelect = false;
+            gainList.BackgroundColor = Color.White;
+            gainList.GridColor = Color.FromArgb(217, 227, 221);
+            gainList.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
             gainList.BorderStyle = BorderStyle.None;
-            gainList.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-            gainList.Columns.Add("방향", 96);
-            gainList.Columns.Add("배율", 78, HorizontalAlignment.Right);
-            gainList.Columns.Add("판정 이유", 240);
-            gainList.SizeChanged += delegate {
-                gainList.Columns[2].Width = Math.Max(230, gainList.ClientSize.Width - 186);
-            };
+            gainList.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
+            gainList.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+            gainList.DefaultCellStyle.Padding = new Padding(4);
+            gainList.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+            gainList.Columns.Add("direction", "방향");
+            gainList.Columns.Add("gain", "배율");
+            gainList.Columns.Add("reason", "판정 이유");
+            foreach (DataGridViewColumn column in gainList.Columns)
+                column.SortMode = DataGridViewColumnSortMode.NotSortable;
+            gainList.Columns[0].AutoSizeMode = gainList.Columns[1].AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
+            gainList.Columns[2].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
             directions.Controls.Add(gainList);
             dashboard.Controls.Add(resultTabs);
             dashboard.Controls.Add(header);
@@ -139,14 +149,14 @@ namespace VectorTune
                 if (hasProfile)
                 {
                     if (!resultTabs.TabPages.Contains(directions)) resultTabs.TabPages.Add(directions);
-                    gainList.Items.Clear();
+                    gainList.Rows.Clear();
                     double[] gains = candidate.Gains;
                     for (int i = 0; i < gains.Length; i++)
                     {
-                        var item = new ListViewItem(new[] { Labels[i], gains[i].ToString("0.000", CultureInfo.InvariantCulture) + " ×", reasons[i] });
-                        if (gains[i] != 1) item.BackColor = Color.FromArgb(222, 241, 230);
-                        gainList.Items.Add(item);
+                        int row = gainList.Rows.Add(Labels[i], gains[i].ToString("0.000", CultureInfo.InvariantCulture) + " ×", reasons[i]);
+                        if (gains[i] != 1) gainList.Rows[row].DefaultCellStyle.BackColor = Color.FromArgb(222, 241, 230);
                     }
+                    gainList.ClearSelection();
                 }
                 resultTabs.SelectedTab = overview;
                 overviewScroll.AutoScrollPosition = Point.Empty;
