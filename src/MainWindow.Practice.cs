@@ -16,11 +16,28 @@ namespace VectorTune
         bool showingPractice;
         Button undoPractice;
 
+        // Asked when the saved record is damaged; tests replace it.
+        Func<IWin32Window, bool> confirmArchiveDamaged = owner => {
+            return MessageBox.Show(owner, "저장된 개인화 연습 기록을 읽을 수 없어요.\n원본을 보관하고 이 마우스와 DPI의 기록을 새로 시작할까요?",
+                "VectorTune", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        };
+
         bool OpenPersonalSession()
         {
             try
             {
-                var journal = PracticeJournal.Open(practiceFolder, selectedPath, (int)dpi.Value);
+                PracticeJournal journal;
+                try { journal = PracticeJournal.Open(practiceFolder, selectedPath, (int)dpi.Value); }
+                catch (PracticeJournal.CorruptException)
+                {
+                    ReleaseCursor();
+                    if (!confirmArchiveDamaged(this))
+                    {
+                        Stop("손상된 연습 기록을 그대로 두었어요. 새로 시작하려면 다시 눌러 주세요.");
+                        return false;
+                    }
+                    journal = PracticeJournal.Archive(practiceFolder, selectedPath, (int)dpi.Value);
+                }
                 if (pendingPersonal == PersonalAction.Train)
                 {
                     run = Session.PersonalPractice((int)dpi.Value, journal.Current, random);
@@ -87,7 +104,7 @@ namespace VectorTune
             AddDashboardRow(body, "다음 연습", "같은 장치와 DPI로 시작하면 저장한 배율로 이어가요. 방향별 배율 탭에서 값을 확인할 수 있어요.");
             AddDashboardRow(body, "효과 확인", "기본끼리 대조 후 기본·보정 블라인드 비교를 하면 실제 첫 클릭 오차와 시간을 비교할 수 있어요.");
             if (practiceJournal.Previous == null) return;
-            undoPractice = new Button { Text = "직전 배율 변경 되돌리기", AutoSize = true, MinimumSize = new Size(0, 36) };
+            undoPractice = new Button { Text = "마지막으로 바뀐 배율 되돌리기 (1단계)", AutoSize = true, MinimumSize = new Size(0, 36) };
             undoPractice.Click += delegate {
                 if (!Idle || WindowsFilterBusy) return;
                 try

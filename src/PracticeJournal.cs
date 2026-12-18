@@ -6,6 +6,7 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml;
 
 namespace VectorTune
 {
@@ -39,33 +40,93 @@ namespace VectorTune
 
         internal static PracticeJournal Open(string folder, string devicePath, int dpi)
         {
+            string path = PathFor(folder, devicePath, dpi);
+            return Read(path, dpi);
+        }
+
+        // Raised only when the file's JSON, array lengths or gain ranges are damaged.
+        // Access errors, locks and files written by a newer version are not corruption.
+        internal sealed class CorruptException : IOException
+        {
+            internal CorruptException(string message) : base(message) { }
+        }
+
+        static PracticeJournal Read(string path, int dpi)
+        {
+            try
+            {
+                using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    // A future journal can grow beyond the v1 limit. Leave it in place.
+                    if (input.Length > 4096) throw new InvalidDataException("이 버전에서 읽을 수 있는 기록 크기를 초과했어요. 원본을 보존했어요.");
+                    if (input.Length == 0) throw new CorruptException("저장된 연습 기록이 비어 있어요.");
+                    var bytes = new BinaryReader(input).ReadBytes((int)input.Length);
+                    CheckVersion(bytes);
+                    Entry value;
+                    using (var memory = new MemoryStream(bytes))
+                        value = (Entry)new DataContractJsonSerializer(typeof(Entry)).ReadObject(memory);
+                    Guid revision;
+                    if (value == null || value.Version != 1 || value.Dpi != dpi || value.Sessions < 1 ||
+                        !Guid.TryParseExact(value.Revision, "N", out revision))
+                        throw new CorruptException("저장된 개인화 연습 기록이 손상됐어요.");
+                    return new PracticeJournal(path, value);
+                }
+            }
+            catch (FileNotFoundException) { return Empty(path, dpi); }
+            catch (DirectoryNotFoundException) { return Empty(path, dpi); }
+            catch (Exception ex)
+            {
+                if (!(ex is SerializationException || ex is System.Xml.XmlException || ex is FormatException ||
+                      ex is InvalidCastException || ex is OverflowException || ex is ArgumentException)) throw;
+                throw new CorruptException("저장한 개인화 연습 기록이 손상됐어요.");
+            }
+        }
+
+        static void CheckVersion(byte[] bytes)
+        {
+            using (var reader = JsonReaderWriterFactory.CreateJsonReader(bytes, XmlDictionaryReaderQuotas.Max))
+            {
+                reader.MoveToContent();
+                reader.ReadStartElement();
+                while (reader.MoveToContent() == XmlNodeType.Element)
+                {
+                    if (reader.LocalName == "Version")
+                    {
+                        reader.ReadStartElement();
+                        if (reader.ReadContentAsDecimal() > 1)
+                            throw new InvalidDataException("더 새로운 버전의 VectorTune이 만든 기록이라 열지 않아요.");
+                        return;
+                    }
+                    reader.Skip();
+                }
+            }
+        }
+
+        internal static string PathFor(string folder, string devicePath, int dpi)
+        {
             if (String.IsNullOrWhiteSpace(devicePath))
                 throw new InvalidOperationException("마우스 장치 경로를 확인할 수 없어요.");
             string name;
             using (var hash = SHA256.Create())
                 name = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(devicePath.ToUpperInvariant()))).Replace("-", "");
-            string path = Path.Combine(folder, name + "-" + dpi.ToString(CultureInfo.InvariantCulture) + ".json");
-            return Read(path, dpi);
+            return Path.Combine(folder, name + "-" + dpi.ToString(CultureInfo.InvariantCulture) + ".json");
         }
 
-        static PracticeJournal Read(string path, int dpi)
+        // Moves a damaged journal aside (never deletes it) and returns a fresh empty one.
+        // If the file turned out healthy or was replaced meanwhile, nothing is moved.
+        internal static PracticeJournal Archive(string folder, string devicePath, int dpi)
         {
-            Entry value;
-            try
+            string path = PathFor(folder, devicePath, dpi);
+            Directory.CreateDirectory(folder);
+            using (var guard = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
             {
-                using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-                {
-                    if (input.Length < 2 || input.Length > 4096) throw new InvalidDataException("연습 기록 크기가 잘못됐어요.");
-                    value = (Entry)new DataContractJsonSerializer(typeof(Entry)).ReadObject(input);
-                }
+                try { return Read(path, dpi); }
+                catch (CorruptException) { }
+                string archive = path + ".bad-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) +
+                    "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                File.Move(path, archive);
+                return Empty(path, dpi);
             }
-            catch (FileNotFoundException) { return Empty(path, dpi); }
-            catch (DirectoryNotFoundException) { return Empty(path, dpi); }
-            Guid revision;
-            if (value == null || value.Version != 1 || value.Dpi != dpi || value.Sessions < 1 ||
-                !Guid.TryParseExact(value.Revision, "N", out revision))
-                throw new InvalidDataException("저장한 개인화 연습 기록을 읽을 수 없어요.");
-            return new PracticeJournal(path, value);
         }
 
         static PracticeJournal Empty(string path, int dpi)

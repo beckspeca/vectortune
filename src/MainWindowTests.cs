@@ -228,9 +228,97 @@ namespace VectorTune
                 if (!refused || PracticeJournal.Open(practiceFolder, device.DevicePath, 3100).Sessions != 0 ||
                     PracticeJournal.Open(practiceFolder, "another-device", (int)dpi.Value).Sessions != 0)
                     throw new InvalidOperationException("Isolation or stale write protection failed");
+                CheckDamagedJournal(device, confirmation);
                 Console.WriteLine("PASS: personal practice buttons / cancellation / 2 sessions / history / undo / isolation");
             }
             finally { if (Directory.Exists(practiceFolder)) Directory.Delete(practiceFolder, true); }
+        }
+
+        void CheckDamagedJournal(MouseSource device, MousePacket confirmation)
+        {
+            int dpiValue = (int)dpi.Value;
+            string file = PracticeJournal.PathFor(practiceFolder, device.DevicePath, dpiValue);
+            string otherFile = PracticeJournal.PathFor(practiceFolder, "another-device", dpiValue);
+            File.WriteAllText(otherFile, File.ReadAllText(file));
+            string otherBefore = File.ReadAllText(otherFile);
+            Func<string, string[]> backups = name => Directory.GetFiles(practiceFolder, Path.GetFileName(name) + ".bad-*");
+            string[] damaged = {
+                "{ not json", "{\"Version\":1,\"Dpi\":" + dpiValue + ",\"Sessions\":1,\"Revision\":\"" + Guid.NewGuid().ToString("N") + "\",\"Gains\":null}",
+                "{\"Version\":1,\"Dpi\":" + dpiValue + ",\"Sessions\":1,\"Revision\":\"" + Guid.NewGuid().ToString("N") + "\",\"Gains\":[1.2,1,1,1,1,1,1,1]}",
+                "{\"Version\":1,\"Dpi\":" + dpiValue + ",\"Sessions\":1,\"Revision\":\"" + Guid.NewGuid().ToString("N") + "\",\"Gains\":[1,1,1,1,1,1,1,1],\"Previous\":[1,1]}" };
+            foreach (string text in damaged)
+            {
+                File.WriteAllText(file, text);
+                bool corrupt = false;
+                try { PracticeJournal.Open(practiceFolder, device.DevicePath, dpiValue); } catch (PracticeJournal.CorruptException) { corrupt = true; }
+                if (!corrupt) throw new InvalidOperationException("Damaged journal was not recognised");
+            }
+            // Cancel keeps the original.
+            File.WriteAllText(file, damaged[0]);
+            confirmArchiveDamaged = delegate { return false; };
+            PressTestButton(personalStart);
+            HandleConfirmPacket(confirmation);
+            if (!Idle || File.ReadAllText(file) != damaged[0] || backups(file).Length != 0)
+                throw new InvalidOperationException("Cancel changed the damaged journal");
+            // Confirm archives, starts fresh, saves, reopens.
+            confirmArchiveDamaged = delegate { return true; };
+            PressTestButton(personalStart);
+            HandleConfirmPacket(confirmation);
+            string[] saved = backups(file);
+            if (run == null || !run.Personal || activePractice.Sessions != 0 || saved.Length != 1 ||
+                File.ReadAllText(saved[0]) != damaged[0] || File.Exists(file))
+                throw new InvalidOperationException("Damaged journal was not archived before a fresh start");
+            while (run != null) CompleteTestTrial(device.Handle);
+            if (practiceJournal.Sessions != 1 || PracticeJournal.Open(practiceFolder, device.DevicePath, dpiValue).Sessions != 1)
+                throw new InvalidOperationException("Recovered journal was not saved");
+            string healthy = File.ReadAllText(file);
+            // A healthy journal is never archived, even when asked to.
+            if (PracticeJournal.Archive(practiceFolder, device.DevicePath, dpiValue).Sessions != 1 ||
+                File.ReadAllText(file) != healthy || backups(file).Length != 1)
+                throw new InvalidOperationException("Archive moved a healthy journal");
+            // A newer version is neither offered for archiving nor moved.
+            string future = "{\"Version\":2,\"Unknown\":[1]}";
+            File.WriteAllText(file, future);
+            confirmArchiveDamaged = delegate { throw new InvalidOperationException("Future version offered for archiving"); };
+            PressTestButton(personalStart);
+            HandleConfirmPacket(confirmation);
+            if (!Idle || File.ReadAllText(file) != future || backups(file).Length != 1 || !status.Text.Contains("새로운 버전"))
+                throw new InvalidOperationException("Future-version journal was touched");
+            bool refused = false;
+            try { PracticeJournal.Archive(practiceFolder, device.DevicePath, dpiValue); }
+            catch (InvalidDataException) { refused = true; }
+            if (!refused || File.ReadAllText(file) != future) throw new InvalidOperationException("Archive moved a newer-version file");
+            foreach (string protectedRecord in new[] {
+                "{\"Version\":2,\"Gains\":",
+                "{\"Gains\":{\"Version\":1},\"Version\":2}",
+                "{\"Version\":2,\"Padding\":\"" + new string('x', 4100) + "\"}" })
+            {
+                File.WriteAllText(file, protectedRecord);
+                bool preserved = false;
+                try { PracticeJournal.Archive(practiceFolder, device.DevicePath, dpiValue); }
+                catch (InvalidDataException) { preserved = true; }
+                if (!preserved || File.ReadAllText(file) != protectedRecord || backups(file).Length != 1)
+                    throw new InvalidOperationException("Unsupported journal was moved");
+            }
+            File.WriteAllText(file, damaged[0]);
+            using (var held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                bool blocked = false;
+                try { PracticeJournal.Archive(practiceFolder, device.DevicePath, dpiValue); }
+                catch (IOException ex) { blocked = !(ex is PracticeJournal.CorruptException); }
+                if (!blocked || backups(file).Length != 1)
+                    throw new InvalidOperationException("Locked journal offered for recovery");
+            }
+            // A concurrent first save after the move is refused by the old window.
+            File.Delete(file);
+            var stale = PracticeJournal.Open(practiceFolder, device.DevicePath, dpiValue);
+            PracticeJournal.Open(practiceFolder, device.DevicePath, dpiValue).Finish(stale.Current);
+            bool lost = false;
+            try { stale.Finish(stale.Current); } catch (InvalidOperationException) { lost = true; }
+            if (!lost || PracticeJournal.Open(practiceFolder, device.DevicePath, dpiValue).Sessions != 1)
+                throw new InvalidOperationException("Concurrent save was not protected");
+            if (File.ReadAllText(otherFile) != otherBefore) throw new InvalidOperationException("Another device's journal changed");
+            Console.WriteLine("PASS: damaged journal cancel / archive / restart / reopen / newer version / race");
         }
 
         void CheckMinimumResultsLayout()

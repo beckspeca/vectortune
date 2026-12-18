@@ -147,7 +147,7 @@ namespace VectorTune
                 {
                     AddDashboardHeading(body, "측정 준비");
                     AddDashboardRow(body, "입력 장치", "왼쪽에서 마우스를 고르고 평소 사용하는 DPI를 입력하세요.");
-                    AddDashboardRow(body, "개인화 연습", "가까운 표적과 먼 표적을 8방향으로 조준해요. 자주 짧거나 길게 움직인 방향을 다시 연습하면 다음 회차의 감도가 자동으로 조정돼요.");
+                    AddDashboardRow(body, "개인화 연습", "8방향으로 가까운 표적과 먼 표적을 조준해요. 반복해서 짧거나 길게 움직인 방향을 더 연습해요. 방향별 거리 오차의 중앙값이 3% 미만이면 배율을 유지해요.");
                     AddDashboardRow(body, "워밍업", "처음이라면 8회 연습으로 손을 놓는 위치와 클릭 거리를 익히세요.");
                     AddDashboardRow(body, "8방향 측정", "측정 시작을 누르고 같은 마우스를 움직여 클릭하세요. 첫 클릭 64회 뒤 후보 방향만 8회씩 다시 재요.");
                     AddDashboardRow(body, "기본끼리 대조", "같은 감도로 32회 클릭해 평소 오차가 얼마나 달라지는지 기록해요.");
