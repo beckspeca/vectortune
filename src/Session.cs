@@ -42,6 +42,10 @@ namespace VectorTune
         public double MedianErrorBefore, MedianErrorAfter, MedianMillisecondsBefore, MedianMillisecondsAfter;
         // Median of (baseline error - candidate error) over matched pairs; positive favors the candidate.
         public double MedianPairedImprovement;
+        // Per-pair magnitudes retain variation even when positive and negative differences cancel.
+        public double TypicalAbsoluteDifference, MedianPairedTimeChange;
+        public int AdjustedDirectionPairs;
+        public double AdjustedDirectionImprovement;
         // One-sided exact sign test P(wins >= observed | n = wins + losses, p = 0.5); 1 when no decided pairs.
         public double SignTestP;
         public DistanceStats[] Distances;
@@ -217,6 +221,16 @@ namespace VectorTune
             List<double> improvement = new List<double>();
             foreach (Result[] p in pairs) improvement.Add(p[0].DistanceError - p[1].DistanceError);
             s.MedianPairedImprovement = Median(improvement);
+            s.TypicalAbsoluteDifference = Median(improvement.Select(v => Math.Abs(v)));
+            s.MedianPairedTimeChange = Median(pairs.Select(p => p[1].Milliseconds - p[0].Milliseconds));
+            if (!SameGain && profile != null)
+            {
+                double[] gains = profile.Gains;
+                var adjusted = pairs.Where(p => gains[p[0].Trial.Direction] != 1)
+                    .Select(p => p[0].DistanceError - p[1].DistanceError).ToList();
+                s.AdjustedDirectionPairs = adjusted.Count;
+                s.AdjustedDirectionImprovement = Median(adjusted);
+            }
             s.SignTestP = SignTest(s.Wins, s.Wins + s.Losses);
             var distances = new List<DistanceStats>();
             foreach (var group in pairs.GroupBy(p => Math.Round(p[0].Trial.DistanceFactor, 6)).OrderBy(g => g.Key))
@@ -268,6 +282,29 @@ namespace VectorTune
                     d.Factor < 1 ? "가까운 표적" : "먼 표적", d.Factor, d.Pairs, d.MedianErrorBefore,
                     d.MedianErrorAfter, d.HitsBefore, d.HitsAfter, d.Wins);
             return text.ToString();
+        }
+
+        // A descriptive decision for this run. Never switches the Windows profile.
+        internal string Interpret(ComparisonStats s, double? controlSpread)
+        {
+            if (!Comparing || !Complete || s.Pairs != 16)
+                return "비교 진행 중 · 표적 16쌍을 마치면 결과가 나와요.";
+            if (s.SameGain) return "같은 감도 대조 완료 · 두 조건을 모두 기본 감도로 측정했어요.";
+            if (profile == null || profile.Gains.All(g => g == 1))
+                return "기본 감도 유지 · 비교한 프로필의 8방향 배율이 모두 1배예요.";
+            if (!controlSpread.HasValue)
+                return "대조 필요 · 같은 마우스와 DPI로 기본끼리 대조한 뒤 다시 비교하세요.";
+            if (s.MedianPairedImprovement <= Math.Max(0.01, controlSpread.Value) + 1e-9)
+                return "기본 감도 유지 · 오차 감소가 같은 감도의 흔들림과 최소 기준 1%p를 모두 넘지 못했어요.";
+            if (s.Distances.Length != 2 || s.Distances.Any(d => d.Pairs != 8 || d.Wins < 5) || s.Wins < 12)
+                return "다시 비교 · 가까운 거리와 먼 거리에서 보정의 우세가 충분히 반복되지 않았어요.";
+            if (s.MedianMillisecondsBefore <= 0)
+                return "다시 비교 · 이번 측정으로는 클릭 속도를 비교하기 어려워요.";
+            if (s.MedianPairedTimeChange > 0.05 * s.MedianMillisecondsBefore)
+                return "속도 확인 · 오차는 줄었지만 첫 클릭이 느려졌어요. 같은 속도로 다시 비교하세요.";
+            if (s.HitsAfter < s.HitsBefore)
+                return "적중 확인 · 오차는 줄었지만 표적 안에 들어간 첫 클릭이 줄었어요.";
+            return "이번 비교에서 보정 우세 · 두 거리에서 오차가 줄었어요. 다음 측정에서도 확인해 보세요.";
         }
     }
 }

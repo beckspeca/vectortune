@@ -151,7 +151,10 @@ namespace VectorTune
             sidebar.AutoScroll = true;
             sidebar.Padding = new Padding(16, 18, 4, 12);
             layout.Controls.Add(sidebar, 0, 0);
-            layout.Controls.Add(arena, 1, 0);
+            var workspace = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            layout.Controls.Add(workspace, 1, 0);
+            workspace.Controls.Add(arena);
+            BuildDashboard(workspace);
             arena.Dock = DockStyle.Fill;
             arena.Margin = Padding.Empty;
             arena.Paint += PaintArena;
@@ -175,11 +178,8 @@ namespace VectorTune
             sidebar.Controls.Add(dpi);
             Heading("측정과 비교", 10);
             start = ActionButton("8방향 측정 시작", () => Begin(false, false), true);
-            Note("첫 클릭 64회를 기록하고, 보정 후보가 생긴 방향은 후보당 8회를 한 번 더 확인해요.");
             compareSame = ActionButton("기본끼리 대조", () => Begin(true, true), false);
-            Note("같은 기본 감도 두 묶음을 비교해 측정 오차 크기를 봐요.");
             compare = ActionButton("기본·보정 블라인드 비교", () => Begin(true, false), false);
-            Note("8방향 측정을 마치거나 저장한 프로필을 열면 보정과 비교할 수 있어요.");
             Heading("보정 프로필", 10);
             save = ActionButton("프로필 저장…", SaveProfile, false);
             load = ActionButton("프로필 열기…", OpenProfile, false);
@@ -208,13 +208,6 @@ namespace VectorTune
         {
             sidebar.Controls.Add(new Label { Text = text, ForeColor = Ink, AutoSize = true,
                 Font = new Font(Font.FontFamily, size, FontStyle.Bold), Margin = new Padding(3, 12, 0, 5) });
-        }
-
-        void Note(string text)
-        {
-            sidebar.Controls.Add(new Label { Text = text, ForeColor = Muted, AutoSize = true,
-                MaximumSize = new Size(198, 0), Font = new Font(Font.FontFamily, 8.5f),
-                Margin = new Padding(3, 0, 0, 6) });
         }
 
         Button ActionButton(string title, Action action, bool primary)
@@ -298,6 +291,8 @@ namespace VectorTune
             save.Enabled = hasProfile && idle;
             apply.Enabled = save.Enabled && candidate.Gains.Any(g => g != 1);
             UpdateWindowsControls();
+            dashboard.Visible = idle;
+            arena.Visible = !idle;
         }
 
         void ClipToArena()
@@ -556,22 +551,23 @@ namespace VectorTune
         {
             if (run.Comparing)
             {
-                summary = run.Comparison();
+                lastComparison = run.Statistics();
                 profileTitle = run.SameGain ? "기본끼리 대조 결과" : "기본·보정 블라인드 비교 결과";
                 if (run.SameGain)
                 {
                     controlPath = selectedPath;
                     controlDpi = (int)dpi.Value;
-                    controlDifference = Math.Abs(run.Statistics().MedianPairedImprovement);
-                    summary += String.Format("\n같은 감도에서 관찰한 쌍별 오차 차이의 중앙값 크기 {0:0.0}%p", 100 * controlDifference);
+                    controlDifference = lastComparison.TypicalAbsoluteDifference;
                 }
-                else if (controlPath != null && String.Equals(controlPath, selectedPath, StringComparison.OrdinalIgnoreCase)
-                    && controlDpi == (int)dpi.Value)
-                    summary += String.Format("\n쌍별 오차 감소 중앙값 {0:+0.0;-0.0;0.0}%p · 직전 같은 감도 대조의 차이 크기 {1:0.0}%p",
-                        100 * run.Statistics().MedianPairedImprovement, 100 * controlDifference);
+                bool matched = !String.IsNullOrEmpty(controlPath) && controlDpi == (int)dpi.Value &&
+                    String.Equals(controlPath, selectedPath, StringComparison.OrdinalIgnoreCase);
+                decisionText = run.Interpret(lastComparison, matched ? controlDifference : (double?)null);
+                spreadText = matched ? String.Format("직전 같은 감도 대조 · 표적별 오차 차이 크기의 중앙값 {0:0.0}%p", 100 * controlDifference)
+                    : "같은 기기·DPI에서 완료한 기본끼리 대조 기록이 없어요.";
             }
             else
             {
+                lastComparison = null;
                 candidate = Measurement.FitConfirmed(run.Samples, run.RepeatSamples, out reasons);
                 candidate = new GainProfile(candidate.Gains, (int)dpi.Value);
                 hasProfile = true;
@@ -582,6 +578,7 @@ namespace VectorTune
                 summary = String.Format("{0}\n{1} DPI · 첫 클릭 64회 중 유효 {2}회 · 재확인 {3}회 중 유효 {4}회",
                     decision, (int)dpi.Value, run.Samples.Sum(s => s.Count), run.Index - 64, run.RepeatSamples.Sum(s => s.Count));
             }
+            UpdateDashboard();
             Stop(run.Comparing ? "비교를 마쳤어요. 같은 조건으로 다시 비교할 수 있어요." : "측정을 마쳤어요. 왼쪽에서 프로필을 저장하거나 비교할 수 있어요.");
         }
 
@@ -604,6 +601,8 @@ namespace VectorTune
                         profileTitle = "불러온 방향별 감도";
                         summary = "저장한 8방향 배율로 블라인드 비교를 진행할 수 있어요.";
                         reasons = Enumerable.Repeat("저장한 값", 8).ToArray();
+                        lastComparison = null;
+                        UpdateDashboard();
                         status.Text = Path.GetFileName(d.FileName);
                         SyncButtons(); arena.Invalidate();
                     } catch (Exception ex) { status.Text = "프로필 열기 실패 · " + ex.Message; }
@@ -641,24 +640,7 @@ namespace VectorTune
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             int w = arena.ClientSize.Width, h = arena.ClientSize.Height;
-            if (run == null && !confirming)
-            {
-                Write(g, profileTitle, 21, Ink, 24, 22, true);
-                float textWidth = Math.Max(120, w - 52);
-                float sumHeight = WriteBlock(g, summary, 10.5f, Muted, 26, 74, textWidth, true);
-                int top = (int)Math.Max(163, 74 + sumHeight + 20);
-                int row = Math.Max(28, Math.Min(51, (h - top - 20) / 8));
-                double[] gains = candidate.Gains;
-                for (int i = 0; i < 8; i++)
-                {
-                    int y = top + i * row;
-                    using (var line = new Pen(Color.FromArgb(208, 220, 210))) g.DrawLine(line, 26, y, w-26, y);
-                    Write(g, Labels[i], 11, Ink, 27, y+4, false);
-                    Write(g, gains[i].ToString("0.000", CultureInfo.InvariantCulture) + " ×", 11, Pine, 135, y+4, true);
-                    Write(g, reasons[i], 9, Muted, 235, y+6, false);
-                }
-                return;
-            }
+            if (run == null && !confirming) return;
             float cx = w/2f, cy = (h+64)/2f, radius = Math.Max(32, Math.Min((w-100)/2f, (h-195)/2f)*0.86f);
             if (paused)
             {
@@ -697,6 +679,11 @@ namespace VectorTune
             if (!run.Comparing)
                 count += run.Rechecking ? "  ·  후보 방향당 8회 확인" : "  ·  첫 클릭 64회";
             Write(g, count, 11, Muted, 26, 66, false);
+            int progressWidth = Math.Max(1, w - 52);
+            using (var track = new SolidBrush(Color.FromArgb(212, 224, 217)))
+                g.FillRectangle(track, 26, 94, progressWidth, 4);
+            using (var filled = new SolidBrush(Pine))
+                g.FillRectangle(filled, 26, 94, progressWidth * run.Index / run.Trials.Count, 4);
             // One scale for every target so the two distances keep their true ratio.
             double scale = radius / (run.Reach * Session.FarFactor);
             using (var guide = new Pen(Color.FromArgb(206, 217, 207)))

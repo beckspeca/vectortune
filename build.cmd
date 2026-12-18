@@ -7,7 +7,7 @@ if not exist bin mkdir bin
 set "VT_FLAGS=/nologo /langversion:5 /platform:x64 /optimize+ /warnaserror+ /codepage:65001 /r:System.Runtime.Serialization.dll"
 set "VT_UI=/r:System.Drawing.dll /r:System.Windows.Forms.dll"
 set "VT_SHARED=src\VersionInfo.cs src\Model.cs src\Filter.cs"
-set "VT_CORE=%VT_SHARED% src\RawMouse.cs src\Session.cs src\MainWindow.cs src\MainWindow.Filter.cs"
+set "VT_CORE=%VT_SHARED% src\RawMouse.cs src\Session.cs src\MainWindow.cs src\MainWindow.Dashboard.cs src\MainWindow.Filter.cs"
 "%VT_CSC%" %VT_FLAGS% %VT_UI% /target:winexe /main:VectorTune.Program /out:bin\VectorTune.exe %VT_CORE% src\Program.cs || goto :failed
 "%VT_CSC%" %VT_FLAGS% /target:exe /main:VectorTune.FilterProgram /out:bin\VectorTune.Filter.exe %VT_SHARED% || goto :failed
 if /i not "%~1"=="test" goto :finished

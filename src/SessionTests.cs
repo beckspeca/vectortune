@@ -12,6 +12,47 @@ namespace VectorTune
             if (!value) throw new InvalidOperationException(name);
         }
 
+        static Session Example(GainProfile profile, bool sameGain, Func<Trial,double> improvement, double extraMs)
+        {
+            var run = new Session(true, 800, profile, new Random(7), sameGain);
+            foreach (Trial trial in run.Trials)
+                run.Results.Add(new Result { Trial = trial,
+                    DistanceError = 0.12 - (trial.Corrected ? improvement(trial) : 0),
+                    Milliseconds = 300 + (trial.Corrected ? extraMs : 0) });
+            return run;
+        }
+
+        static void CheckDecisions(GainProfile fitted)
+        {
+            var control = Example(fitted, true, t => t.Direction % 2 == 0 ? 0.04 : -0.04, 0);
+            ComparisonStats baseline = control.Statistics();
+            Check(Math.Abs(baseline.MedianPairedImprovement) < 1e-8 &&
+                  Math.Abs(baseline.TypicalAbsoluteDifference - 0.04) < 1e-8, "control differences cannot cancel");
+            var clear = Example(fitted, false, t => 0.03, 10);
+            ComparisonStats st = clear.Statistics();
+            Check(clear.Interpret(st, baseline.TypicalAbsoluteDifference).StartsWith("기본 감도 유지"), "below control spread");
+            Check(clear.Interpret(st, null).StartsWith("대조 필요"), "missing matched control");
+            Check(clear.Interpret(st, 0.01).StartsWith("이번 비교에서 보정 우세"), "benefit at both distances");
+            Check(clear.Interpret(st, 0.03).StartsWith("기본 감도 유지"), "equal to reference");
+            var slow = Example(fitted, false, t => 0.03, 16);
+            Check(slow.Interpret(slow.Statistics(), 0).StartsWith("속도 확인"), "speed tradeoff");
+            var limit = Example(fitted, false, t => 0.03, 15);
+            Check(limit.Interpret(limit.Statistics(), 0).StartsWith("이번 비교에서 보정 우세"), "time tolerance inclusive");
+            var hits = Example(fitted, false, t => 0.03, 0);
+            foreach (Result r in hits.Results.Where(r => r.Trial.Direction == 0))
+                r.DistanceError = r.Trial.Corrected ? 0.09 : 0.07;
+            Check(hits.Interpret(hits.Statistics(), 0).StartsWith("적중 확인"), "lost hits despite lower median error");
+            var mixed = Example(fitted, false, t => t.DistanceFactor < 1 || t.Direction < 4 ? 0.04 : -0.02, 0);
+            Check(mixed.Interpret(mixed.Statistics(), 0).StartsWith("다시 비교"), "wins at just one distance");
+            var scattered = Example(fitted, false, t => t.Direction < 5 ? 0.04 : -0.02, 0);
+            Check(scattered.Interpret(scattered.Statistics(), 0).StartsWith("다시 비교"), "ten total wins insufficient");
+            var identical = Example(GainProfile.Identity(), false, t => 0.04, 0);
+            Check(identical.Interpret(identical.Statistics(), 0).Contains("1배"), "identity gain never recommended");
+            Check(control.Interpret(baseline, 0).StartsWith("같은 감도 대조 완료"), "control never recommends change");
+            clear.Results.RemoveAt(31);
+            Check(clear.Interpret(clear.Statistics(), 0).StartsWith("비교 진행 중"), "incomplete comparison");
+        }
+
         [STAThread]
         static void Main()
         {
@@ -54,6 +95,7 @@ namespace VectorTune
             Check(plain.Results.Count == 64 && plain.RecheckDirections.Length == 0, "ends after 64 without candidates");
             string[] reasons;
             GainProfile fitted = Measurement.FitConfirmed(learn.Samples, learn.RepeatSamples, out reasons);
+            CheckDecisions(fitted);
             Check(fitted.Gains[0] == 0.95 && fitted.Gains[2] == 1.05 && fitted.Gains[6] == 1, "directional calibration");
             for (int seed = 0; seed < 10; seed++)
             {
@@ -76,6 +118,8 @@ namespace VectorTune
                 Check(ab.Comparison().Contains("4쌍에서"), "expected paired improvement");
                 ComparisonStats st = ab.Statistics();
                 Check(st.Pairs == 16 && st.Wins == 4 && st.Losses == 0 && st.Ties == 12 && st.Distances.Length == 2, "statistics");
+                Check(st.AdjustedDirectionPairs == 4 && st.AdjustedDirectionImprovement > 0.04 && st.MedianPairedImprovement == 0,
+                    "local gain visible even when the overall median is unchanged");
                 Check(st.Distances.All(d => d.Pairs == 8 && d.Wins == 2) && Math.Abs(st.SignTestP - 1.0/16) < 1e-9, "per-distance statistics and sign test");
                 Check(ab.Results.Count(r => r.DistanceError <= 0.08 && !r.Trial.Corrected) == 12 &&
                     ab.Results.Count(r => r.DistanceError <= 0.08 && r.Trial.Corrected) == 16, "expected hit counts");

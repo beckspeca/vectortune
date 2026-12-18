@@ -134,10 +134,17 @@ namespace VectorTune
                 PressTestButton(button);
                 HandleConfirmPacket(confirmation);
                 while (run != null) CompleteTestTrial(handle);
-                if (!summary.Contains("가까운 표적") || !summary.Contains("먼 표적"))
+                var labels = overviewScroll.Controls[0].Controls.OfType<Label>().Select(label => label.Text).ToArray();
+                if (!labels.Contains("가까운 표적") || !labels.Contains("먼 표적") || resultTabs.SelectedTab != overview || gainList.Items.Count != 8)
                     throw new InvalidOperationException("Distance summaries missing from results");
             }
-            if (!summary.Contains("직전 같은 감도 대조")) throw new InvalidOperationException("Same-device control missing");
+            if (!spreadText.Contains("직전 같은 감도 대조")) throw new InvalidOperationException("Same-device control missing");
+            device.DevicePath = "second-device";
+            PressTestButton(compare);
+            HandleConfirmPacket(confirmation);
+            while (run != null) CompleteTestTrial(handle);
+            if (!decisionText.StartsWith("대조 필요")) throw new InvalidOperationException("Control leaked across devices");
+            device.DevicePath = "test-device";
             PressTestButton(start);
             if (apply.Enabled) throw new InvalidOperationException("Filter available during confirmation");
             HandleConfirmPacket(confirmation);
